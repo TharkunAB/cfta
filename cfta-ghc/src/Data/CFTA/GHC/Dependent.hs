@@ -102,13 +102,14 @@ import GHC.Tc.Types.Constraint (
     mkImplicWC,
     mkNonCanonical,
  )
-import GHC.Tc.Types.CtLoc (ctLocEnv, ctl_bndrs, ctl_ctxt, ctl_rdr)
+import GHC.Tc.Types.CtLoc (ctLocEnv, ctl_bndrs, ctl_ctxt)
 import GHC.Tc.Types.ErrCtxt (HsCtxt (MatchInCtxt))
 import GHC.Tc.Utils.Env (tcExtendIdEnv, tcLookup)
 import GHC.Tc.Utils.Monad (
     TcM,
     captureConstraints,
     getGblEnv,
+    getLocalRdrEnv,
     getTcLevel,
     getTopEnv,
     liftZonkM,
@@ -333,15 +334,26 @@ rejection hole locals goal source = do
     let givens = concatMap ic_given (th_implics hole)
         -- The term variables of the givens, as the fork's own hole fits have them.
         terms = [variable | given <- givens, variable <- variablesOf (varType given), isId variable, not (isCoVar variable)]
-        scope = nubBy ((==) `on` idName) (locals <> terms)
+        -- tcExtendIdEnv also extends the reader environment, so that a later
+        -- variable shadows an earlier one of its name: the local variables
+        -- come last, the innermost last. The givens are tidied, so that a
+        -- term variable of a given can be a local variable with another name
+        -- (n2 for n), and the local variable is the one in scope.
+        scope = nubBy ((==) `on` idName) ([term | term <- terms, idName term `notElem` map idName locals] <> reverse locals)
         -- The local environment of the hole: its location, the names of its
-        -- local variables and of the variables of the patterns, and the
-        -- givens of its implications.
+        -- local variables and of the variables of the patterns (the innermost
+        -- last, so that it shadows an outer one of its name, as the foreach
+        -- binder n of the signature in leRefl (Succ n) = _), and the givens
+        -- of its implications.
         inHole action = case th_hole hole of
             Nothing -> action
             Just hole' -> do
-                let location = hole_loc hole'
-                setCtLocM location . setLocalRdrEnv (extendLocalRdrEnvList (ctl_rdr (ctLocEnv location)) (map idName locals)) $
+                -- The reader environment of the hole's location names a
+                -- variable of a pattern on a foreach argument by the
+                -- renamer's name, which the typechecker's binder does not
+                -- have. So the names come from the binder stack.
+                names <- getLocalRdrEnv
+                setCtLocM (hole_loc hole') . setLocalRdrEnv (extendLocalRdrEnvList names (map idName (reverse locals))) $
                     tcExtendIdEnv scope (tcExtendLexicalGivens givens action)
     environment <- getTopEnv
     parsed <- liftIO (try (runHsc environment (hscParseExpr (Text.unpack source))))

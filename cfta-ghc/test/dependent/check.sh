@@ -37,7 +37,7 @@ for module in PiTAHoles PiTANoRefl; do
     # of the holes, without the plugin. GHC must accept it.
     awk -v fits="$out/$module.fits" -v module="$module" 'BEGIN {
              while ((getline line < fits) > 0)
-                 if (line ~ /^Found hole:/) { want = 1 }
+                 if (line ~ /^Found hole:/) { if (want) first[++n] = "_"; want = 1 }
                  else if (want && line ~ /^        /) { sub(/^ */, "", line); first[++n] = line; want = 0 }
                  else if (want && line == "") { first[++n] = "_"; want = 0 }
          }

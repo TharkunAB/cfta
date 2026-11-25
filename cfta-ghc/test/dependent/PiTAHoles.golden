@@ -11,7 +11,16 @@ Found hole: _ :: plus m3 Zero :~: m3
         case m of { Zero -> Refl; Succ m' -> stepCase m' Zero (plusZeroR m') }
 
 Found hole: _ :: Succ (plus m1 Zero) :~: Succ m1
+        plusZeroR (Succ m)
+        case plusZeroR m of Refl -> Refl
+        cong @'Succ (plusZeroR m)
+        case plusZeroR' m of Refl -> Refl
+        cong @'Succ (plusZeroR' m)
+        stepCase m Zero (plusZeroR m)
+
 Found hole: _ :: LE (Succ n2) (Succ n2)
+        SleS (leRefl n)
+
 Found hole: _ :: Vec a (plus n1 Zero)
         case plusZeroR n of Refl -> v
 
