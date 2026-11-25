@@ -596,8 +596,8 @@ data Rule = Rule
     -- ^ The variables that matching binds.
     , ruleArguments :: ![Name]
     -- ^ The dependent parameters, in order.
-    , ruleShape :: ![Maybe Name]
-    -- ^ Each parameter in order: the name of a dependent one, or Nothing.
+    , ruleShape :: ![Slot]
+    -- ^ Each parameter in order.
     , ruleTypes :: ![(Name, Type)]
     -- ^ The types of the dependent parameters.
     , ruleTypeVariables :: !(Set Name)
@@ -609,12 +609,19 @@ data Rule = Rule
     -- ^ A condition on the bindings (see Note [The induction hypothesis]).
     }
 
+{- | A parameter of a rule: a dependent one, whose binding comes from
+matching; an ordinary one, whose argument is a child proof; or an ordinary
+one whose argument is a fixed variable of the scope, as an induction
+hypothesis on a value of a relation has.
+-}
+data Slot = Dependent !Name | Ordinary | Fixed !Index
+
 -- | The rules of a problem: its lemmas, its hypotheses, and the induction hypothesis.
 problemRules :: Problem -> [Rule]
 problemRules problem =
     mapMaybe (componentRule Lemma (const True)) (usableComponents problem)
         <> mapMaybe hypothesisRule (problemHypotheses problem)
-        <> maybe [] (maybe [] pure . inductionRule) (problemInduction problem)
+        <> maybe [] inductionRules (problemInduction problem)
   where
     equations = problemEquations problem
     componentRule source allowed component = do
@@ -626,7 +633,7 @@ problemRules problem =
                 , ruleName = componentName component
                 , ruleBinders = Set.fromList (arguments <> componentTypeVariables component)
                 , ruleArguments = arguments
-                , ruleShape = map parameterName (componentParameters component)
+                , ruleShape = map (maybe Ordinary Dependent . parameterName) (componentParameters component)
                 , ruleTypes = [(name, typ) | Foreach name typ <- componentParameters component]
                 , ruleTypeVariables = Set.fromList (componentTypeVariables component)
                 , ruleLeft = left
@@ -637,8 +644,38 @@ problemRules problem =
     hypothesisRule (name, typ) = do
         (left, right) <- equalitySides (normalType equations typ)
         pure (Rule Hypothesis name Set.empty [] [] [] Set.empty left right [] (const True))
-    inductionRule (Induction component clause) =
-        componentRule InductionHypothesis (inductionDecreases component clause) component
+    -- An ordinary argument of the induction hypothesis is a child proof, or
+    -- a variable of the scope that is the clause's argument or inside it.
+    -- See Note [The induction hypothesis].
+    inductionRules (Induction component clause) =
+        [ rule
+            { ruleShape = slots
+            , ruleProofs = [typ | (Argument typ, Ordinary) <- zip (componentParameters component) slots]
+            , ruleAllowed = \substitution ->
+                decreases (map (slotValue substitution) slots) clause
+                    && and
+                        [ maybe
+                            False
+                            ((== normalType equations (substituteType substitution typ)) . normalType equations)
+                            (Map.lookup name (problemScope problem))
+                        | (Argument typ, Fixed (IVar name)) <- zip (componentParameters component) slots
+                        ]
+            }
+        | Just rule <- [componentRule InductionHypothesis (const True) component]
+        , slots <- traverse slotChoices (zip (componentParameters component) (clause <> repeat (IVar "")))
+        ]
+    slotChoices (parameter, old) = case parameter of
+        Foreach name _ -> [Dependent name]
+        Argument _ ->
+            Ordinary
+                : [ Fixed (IVar name)
+                  | name <- Map.keys (problemScope problem)
+                  , IVar name == old || IVar name `strictSubtermOf` old
+                  ]
+    slotValue substitution slot = case slot of
+        Dependent name -> Just (Map.findWithDefault (IVar name) name (substitutionIndices substitution))
+        Fixed index -> Just index
+        Ordinary -> Nothing
 
 {- | The components that a derivation can use: each component of the
 problem except the definition that holds the hole, which a derivation can
@@ -652,18 +689,6 @@ usableComponents problem = case problemInduction problem of
         , componentName component /= componentName (inductionComponent induction)
         ]
     Nothing -> problemComponents problem
-
-{- | Whether a use of the definition that holds the hole decreases its
-arguments, when a dependent parameter takes its binding and an ordinary one
-an unknown term. See Note [The induction hypothesis].
--}
-inductionDecreases :: Component -> [Index] -> Substitution -> Bool
-inductionDecreases component clause substitution =
-    decreases
-        [ (\name -> Map.findWithDefault (IVar name) name (substitutionIndices substitution)) <$> parameterName parameter
-        | parameter <- componentParameters component
-        ]
-        clause
 
 -- | The name of a dependent parameter.
 parameterName :: Parameter -> Maybe Name
@@ -1056,8 +1081,11 @@ goalAutomaton limits problem root = rounds 0 Map.empty [root]
         | parameter <- componentParameters component
         ]
     arguments rule substitution =
-        [ maybe Child (\name -> Given (Map.findWithDefault (IVar name) name (substitutionIndices substitution))) entry
-        | entry <- ruleShape rule
+        [ case slot of
+            Dependent name -> Given (Map.findWithDefault (IVar name) name (substitutionIndices substitution))
+            Fixed index -> Given index
+            Ordinary -> Child
+        | slot <- ruleShape rule
         ]
     proofState substitution typ =
         uncurry equalityType <$> equalitySides (normalType equations (substituteType substitution typ))
