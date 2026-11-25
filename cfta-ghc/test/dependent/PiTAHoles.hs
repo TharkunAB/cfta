@@ -68,3 +68,9 @@ decEqNat Zero Zero = Yes Refl
 decEqNat Zero (Succ n) = _
 decEqNat (Succ m) Zero = No (\case {})
 decEqNat (Succ m) (Succ n) = _
+
+-- A wildcard on a foreach argument: the hole's type names the element _, and
+-- the induction hypothesis is appendNilR xs.
+appendNilR :: forall a. foreach (xs :: [a]) -> (xs ++ '[]) :~: xs
+appendNilR [] = Refl
+appendNilR (_ : xs) = _

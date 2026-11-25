@@ -822,10 +822,14 @@ patternOf typ = case typ of
             PCon (nameOf dataCon) <$> traverse patternOf (filterOutInvisibleTypes constructor arguments)
     _ -> Nothing
 
--- | A pattern of a clause as an index term: a variable, or a constructor of patterns.
+{- | A pattern of a clause as an index term: a variable, a constructor of
+patterns, or the variable _ for a wildcard. The hole's type names the binder
+of a wildcard on a foreach argument _, and no candidate can use it.
+-}
 patternIndex :: LPat GhcRn -> Maybe Index
 patternIndex pattern = case unLoc pattern of
     VarPat _ variable -> Just (IVar (nameOf (unLoc variable)))
+    WildPat _ -> Just (IVar "_")
     ParPat _ inner -> patternIndex inner
     BangPat _ inner -> patternIndex inner
     ConPat{pat_con = constructor, pat_args = arguments} ->

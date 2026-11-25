@@ -1,4 +1,4 @@
-Found hole: _ :: size (zip xs ys) :~: minSize (size xs) (size ys)
+Found hole: _ :: size (zip xs1 ys) :~: minSize (size xs1) (size ys)
         lengthZip xs ys
 
 Found hole: _ :: Succ (plus m5 n5) :~: plus n5 (Succ m5)
@@ -49,4 +49,8 @@ Found hole: _ :: Dec (Succ m1 :~: Succ n2)
         case decEqNat m m of { Yes r1 -> (case decEqNat m n of { Yes r1 -> Yes (case r1 of Refl -> Refl); No r1 -> No (\Refl -> r1 Refl) }); No r1 -> No (\Refl -> r1 Refl) }
         case decEqNat m m of { Yes r1 -> (case decEqNat m n of { Yes r1 -> Yes (case r1 of Refl -> Refl); No r1 -> No (\Refl -> r1 Refl) }); No r1 -> (case decEqNat m m of { Yes r1' -> No (\Refl -> r1 Refl); No r1' -> No (\Refl -> r1 Refl) }) }
         case decEqNat m m of { Yes r1 -> (case decEqNat m n of { Yes r1 -> Yes (cong @'Succ r1); No r1 -> No (\Refl -> r1 Refl) }); No r1 -> No (\Refl -> r1 Refl) }
+
+Found hole: _ :: (_ : (xs ++ '[])) :~: (_ : xs)
+        case appendNilR xs of Refl -> Refl
+        cong (appendNilR xs) :: (_ : (xs ++ '[])) :~: (_ : xs)
 
