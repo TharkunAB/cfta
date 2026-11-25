@@ -1,5 +1,6 @@
 {-# LANGUAGE OverloadedStrings #-}
 {-# LANGUAGE ScopedTypeVariables #-}
+{-# LANGUAGE TypeApplications #-}
 
 {- | A typed-hole plugin for the Dependent Haskell fork of GHC: proofs and
 programs for holes with dependent types, from the proof search of
@@ -81,6 +82,7 @@ import GHC.Plugins (CommandLineOption, Plugin (..), defaultPlugin, purePlugin)
 import GHC.Rename.Expr (rnLExpr)
 import GHC.Tc.Errors.Hole.FitTypes (HoleFit (RawHoleFit), HoleFitCandidate (..), TypedHole (..))
 import GHC.Tc.Errors.Hole.Plugin (HoleFitPlugin (..), HoleFitPluginR (..))
+import GHC.Tc.Errors.Types (TcRnMessage)
 import GHC.Tc.Gen.Expr (tcCheckMonoExpr)
 import GHC.Tc.Solver (simplifyTopWanteds)
 import GHC.Tc.Solver.Monad (runTcSEarlyAbort)
@@ -108,7 +110,13 @@ import GHC.Tc.Utils.Monad (
  )
 import GHC.Tc.Utils.TcMType (cloneWantedCtEv)
 import GHC.Tc.Zonk.TcType (zonkTcType)
-import GHC.Types.Error (errorsFound)
+import GHC.Types.Error (
+    Diagnostic (diagnosticMessage),
+    MsgEnvelope (errMsgDiagnostic),
+    defaultDiagnosticOpts,
+    errorsFound,
+    getErrorMessages,
+ )
 import GHC.Types.Id (Id, idName, idType)
 import GHC.Types.Name (Name, NamedThing, getOccString)
 import GHC.Types.Name.Reader (extendLocalRdrEnvList, greName)
@@ -128,7 +136,8 @@ import GHC.Types.TyThing (TyThing (AConLike, AnId))
 import GHC.Types.Unique (getKey, getUnique)
 import GHC.Types.Unique.Set (nonDetEltsUniqSet)
 import GHC.Types.Var (Var, VarBndr (Bndr), binderVar, isVisibleFunArg, varType)
-import GHC.Utils.Outputable (showPprUnsafe, text)
+import GHC.Utils.Error (formatBulleted)
+import GHC.Utils.Outputable (SDoc, showPprUnsafe, text)
 
 -- | The plugin: proof search for typed holes.
 plugin :: Plugin
@@ -211,16 +220,17 @@ proofs options candidates hole = case th_hole hole of
         case problem of
             Nothing -> pure []
             Just problem' ->
-                firstAccepted (optionFits options) (logged (accepts hole identifiers goal)) $
+                firstAccepted (optionFits options) (logged identifiers goal) $
                     case Dependent.candidates defaultLimits problem' of
                         [] -> Dependent.splits defaultLimits problem'
                         direct -> direct
   where
-    logged check text' = do
-        accepted <- check text'
-        when (optionDebug options && not accepted) . liftIO . hPutStrLn stderr $
-            "PiTA: GHC rejects " <> Text.unpack text'
-        pure accepted
+    logged identifiers goal text' = do
+        reason <- rejection hole identifiers goal text'
+        case reason of
+            Just why | optionDebug options -> liftIO (hPutStrLn stderr ("PiTA: GHC rejects " <> Text.unpack text' <> ": " <> why))
+            _ -> pure ()
+        pure (null reason)
     zonked identifier = (,) (nameOf identifier) <$> liftZonkM (zonkTcType (idType identifier))
     clause :: Match GhcRn body -> Maybe (Text, [LPat GhcRn])
     clause match = case m_ctxt match of
@@ -267,15 +277,16 @@ against the hole's type, and solves the wanteds under the hole's
 implications. A candidate with an error or an unsolved wanted is not a fit.
 -}
 
-{- | Whether GHC accepts a text in place of the hole, with the given local
-variables in scope. See Note [Checking candidates].
+{- | Why GHC rejects a text in place of the hole, with the given local
+variables in scope, or 'Nothing' when GHC accepts it. See Note [Checking
+candidates].
 -}
-accepts :: TypedHole -> [Id] -> Type -> Text -> TcM Bool
-accepts hole locals goal source = do
+rejection :: TypedHole -> [Id] -> Type -> Text -> TcM (Maybe String)
+rejection hole locals goal source = do
     environment <- getTopEnv
     parsed <- liftIO (try (runHsc environment (hscParseExpr (Text.unpack source))))
     case parsed of
-        Left (_ :: SomeException) -> pure False
+        Left (exception :: SomeException) -> pure (Just (show exception))
         Right expression -> do
             (remaining, messages) <- tryTc $ do
                 names <- getLocalRdrEnv
@@ -289,7 +300,17 @@ accepts hole locals goal source = do
                 let wrap constraints implication = mkImplicWC (unitBag implication{ic_wanted = constraints, ic_binds = binds})
                     wrapped = foldl wrap (addSimples wanteds (mapBag mkNonCanonical (listToBag relevants))) (th_implics hole)
                 runTcSEarlyAbort (simplifyTopWanteds wrapped)
-            pure (not (errorsFound messages) && maybe False isSolvedWC remaining)
+            pure $ case remaining of
+                _
+                    | errorsFound messages ->
+                        Just (concatMap (showPprUnsafe . message) (bagToList (getErrorMessages messages)))
+                Just wanteds | isSolvedWC wanteds -> Nothing
+                Just wanteds -> Just ("unsolved: " <> showPprUnsafe wanteds)
+                Nothing -> Just "the check failed"
+
+-- | The text of an error of the typechecker.
+message :: MsgEnvelope TcRnMessage -> SDoc
+message = formatBulleted . diagnosticMessage (defaultDiagnosticOpts @TcRnMessage) . errMsgDiagnostic
 
 -- | The name and the type of a candidate of GHC's hole fits.
 lookupCandidate :: HoleFitCandidate -> TcM (Maybe (Text, Type))
