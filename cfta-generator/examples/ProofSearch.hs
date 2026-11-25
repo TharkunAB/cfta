@@ -929,17 +929,30 @@ proves problem derivation (left, right) = case derivation of
         (ICall f ls, ICall f' rs) -> source == left && f == f' && congruent ls rs positions children
         _ -> False
     Node (Use _ name arguments direction) children -> case lookupRule problem name of
-        Just (parameters, implicits, (l, r), proofs) ->
+        Just (parameters', implicits, (l, r)) ->
             let (sideLeft, sideRight) = if direction == Forward then (l, r) else (r, l)
+                parameters = [name' | Foreach name' _ <- parameters']
                 binders = Set.fromList (parameters <> implicits)
-                explicit = Substitution (Map.fromList (zip parameters [index | Given index <- arguments])) Map.empty
+                -- One argument for each parameter: a dependent one is given, and an
+                -- ordinary one is a child or a fixed variable of the scope.
+                pairs = zip parameters' (arguments <> repeat Child)
+                fixed = [(typ, scoped) | (Argument typ, Given (IVar v)) <- pairs, Just scoped <- [Map.lookup v (problemScope problem)]]
+                proofs = [typ | (Argument typ, Child) <- pairs]
+                explicit = do
+                    let given = Substitution (Map.fromList [(name', index) | (Foreach name' _, Given index) <- pairs]) Map.empty
+                    foldM
+                        (\substitution (typ, scoped) -> matchType binders substitution typ (normalType (problemEquations problem) scoped))
+                        given
+                        fixed
                 bound = do
-                    first <- matchIndex binders explicit sideLeft left <|> complete binders explicit sideLeft
+                    start <- explicit
+                    first <- matchIndex binders start sideLeft left <|> complete binders start sideLeft
                     matchIndex binders first sideRight right <|> complete binders first sideRight
              in case bound of
                     Just substitution ->
                         normal problem substitution sideLeft == left
                             && normal problem substitution sideRight == right
+                            && length fixed == length [() | (Argument _, Given _) <- pairs]
                             && length proofs == length children
                             && and
                                 [ maybe
@@ -983,7 +996,7 @@ sidesOf typ = case typ of
 {- | The explicit parameters, the implicit variables, the conclusion, and the
 proof parameters of a lemma, the induction hypothesis, or a hypothesis.
 -}
-lookupRule :: Problem -> Name -> Maybe ([Name], [Name], (Index, Index), [Type])
+lookupRule :: Problem -> Name -> Maybe ([Parameter], [Name], (Index, Index))
 lookupRule problem name =
     case [ c
          | c <- problemComponents problem <> maybe [] (pure . inductionComponent) (problemInduction problem)
@@ -991,16 +1004,11 @@ lookupRule problem name =
          ] of
         c : _ -> do
             sides <- sidesOf (componentResult c)
-            pure
-                ( [p | Foreach p _ <- componentParameters c]
-                , componentTypeVariables c
-                , sides
-                , [t | Argument t <- componentParameters c]
-                )
+            pure (componentParameters c, componentTypeVariables c, sides)
         [] -> do
             typ <- lookup name (problemHypotheses problem)
             sides <- sidesOf typ
-            pure ([], [], sides, [])
+            pure ([], [], sides)
 
 {- | What a derivation rewrites an index term into, by a check that does not
 use the automaton: a use matches the term with its side and gives its other
@@ -1018,11 +1026,22 @@ rightOf problem derivation left = case derivation of
             ICall f ls -> ICall f <$> rewriteAt ls positions children
             _ -> Nothing
     Node (Use _ name arguments direction) children -> do
-        (parameters, implicits, (l, r), proofs) <- lookupRule problem name
+        (parameters', implicits, (l, r)) <- lookupRule problem name
         let (side, other) = if direction == Forward then (l, r) else (r, l)
-            explicit = Substitution (Map.fromList (zip parameters [index | Given index <- arguments])) Map.empty
+            parameters = [name' | Foreach name' _ <- parameters']
+            pairs = zip parameters' (arguments <> repeat Child)
+            proofs = [typ | (Argument typ, Child) <- pairs]
             binders = Set.fromList (parameters <> implicits)
-            bindProof substitution (proof, child) = do
+        -- A fixed variable of the scope binds the variables of its parameter's type.
+        explicit <-
+            foldM
+                ( \substitution (typ, v) -> do
+                    scoped <- Map.lookup v (problemScope problem)
+                    matchType binders substitution typ (normalType (problemEquations problem) scoped)
+                )
+                (Substitution (Map.fromList [(name', index) | (Foreach name' _, Given index) <- pairs]) Map.empty)
+                [(typ, v) | (Argument typ, Given (IVar v)) <- pairs]
+        let bindProof substitution (proof, child) = do
                 (proofLeft, proofRight) <- sidesOf proof
                 end <- rightOf problem child (normal problem substitution proofLeft)
                 matchIndex binders substitution proofRight end
@@ -1058,12 +1077,38 @@ absurdHoles =
     zeroSucc = zero =~ suc (var "n")
     void = TCon "Void" []
 
+-- The induction hypothesis on two fields of evidence, whose sides are bare
+-- variables: its fixed arguments bind them.
+leAntisymHole :: Hole
+leAntisymHole =
+    indexedHole
+        "leAntisym (SleS p) (SleS q) = _"
+        [("p", le (var "m1") (var "n1")), ("q", le (var "n1") (var "m1"))]
+        (Just (leAntisym, [ICon "SleS" [var "p"], ICon "SleS" [var "q"]]))
+        (suc (var "m1") =~ suc (var "n1"))
+        (First "case leAntisym p q of Refl -> Refl")
+  where
+    leAntisym =
+        Component
+            "leAntisym"
+            ["m", "n"]
+            [Argument (le (var "m") (var "n")), Argument (le (var "n") (var "m"))]
+            (var "m" =~ var "n")
+
 main :: IO ()
 main = do
     hSetBuffering stdout LineBuffering
     failures <-
         fmap concat . mapM run $
-            holes <> [unprovable, notTerms] <> plfhHoles <> indexedHoles <> listHoles <> [evidenceHole] <> wideHoles <> absurdHoles
+            holes
+                <> [unprovable, notTerms]
+                <> plfhHoles
+                <> indexedHoles
+                <> listHoles
+                <> [evidenceHole]
+                <> wideHoles
+                <> absurdHoles
+                <> [leAntisymHole]
     unless (null failures) $ do
         mapM_ Text.putStrLn failures
         exitFailure

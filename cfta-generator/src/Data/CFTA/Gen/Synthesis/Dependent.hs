@@ -652,22 +652,44 @@ problemRules problem =
     -- a variable of the scope that is the clause's argument or inside it.
     -- See Note [The induction hypothesis].
     inductionRules (Induction component clause) =
-        [ rule
-            { ruleShape = slots
-            , ruleProofs = [typ | (Argument typ, Ordinary) <- zip (componentParameters component) slots]
-            , ruleAllowed = \substitution ->
-                decreases (map (slotValue substitution) slots) clause
-                    && and
-                        [ maybe
-                            False
-                            ((== normalType equations (substituteType substitution typ)) . normalType equations)
-                            (Map.lookup name (problemScope problem))
-                        | (Argument typ, Fixed (IVar name)) <- zip (componentParameters component) slots
-                        ]
-            }
+        [ instantiateFixed
+            fixed
+            rule
+                { ruleShape = slots
+                , ruleProofs = [typ | (Argument typ, Ordinary) <- zip (componentParameters component) slots]
+                , ruleAllowed = \substitution ->
+                    let substitution' = substitution{substitutionIndices = substitutionIndices fixed <> substitutionIndices substitution}
+                     in decreases (map (slotValue substitution') slots) clause
+                            && and
+                                [ maybe
+                                    False
+                                    ((== normalType equations (substituteType substitution' typ)) . normalType equations)
+                                    (Map.lookup name (problemScope problem))
+                                | (Argument typ, Fixed (IVar name)) <- zip (componentParameters component) slots
+                                ]
+                }
         | Just rule <- [componentRule InductionHypothesis (const True) component]
         , slots <- traverse slotChoices (zip (componentParameters component) (clause <> repeat (IVar "")))
+        , Just fixed <- [fixedBindings rule slots]
         ]
+      where
+        -- See Note [Bindings from fixed arguments].
+        fixedBindings rule slots =
+            foldM
+                ( \substitution (typ, name) -> do
+                    scoped <- Map.lookup name (problemScope problem)
+                    matchType (ruleBinders rule) substitution typ (normalType equations scoped)
+                )
+                emptySubstitution
+                [(typ, name) | (Argument typ, Fixed (IVar name)) <- zip (componentParameters component) slots]
+        instantiateFixed fixed rule =
+            rule
+                { ruleBinders = ruleBinders rule `Set.difference` Map.keysSet (substitutionIndices fixed)
+                , ruleLeft = substituteIndex (substitutionIndices fixed) (ruleLeft rule)
+                , ruleRight = substituteIndex (substitutionIndices fixed) (ruleRight rule)
+                , ruleProofs = map (substituteType fixed) (ruleProofs rule)
+                , ruleTypes = [(name, substituteType fixed typ) | (name, typ) <- ruleTypes rule]
+                }
     slotChoices (parameter, old) = case parameter of
         Foreach name _ -> [Dependent name]
         Argument _ ->
@@ -680,6 +702,18 @@ problemRules problem =
         Dependent name -> Just (Map.findWithDefault (IVar name) name (substitutionIndices substitution))
         Fixed index -> Just index
         Ordinary -> Nothing
+
+{- Note [Bindings from fixed arguments]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+The induction hypothesis of leAntisym (SleS p) (SleS q) = _ is
+leAntisym :: LE m n -> LE n m -> m :~: n on the fields p :: LE m1 n1 and
+q :: LE n1 m1. Its sides are bare variables, which do not start a rewrite
+(see Note [Rewrites from a variable]), so the rule cannot bind m and n by
+matching. An argument that is a fixed variable of the scope binds them
+instead: the type of the parameter matches the type of the variable. The
+rule is then m1 :~: n1, as a hypothesis is, and it rewrites the goal
+Succ m1 :~: Succ n1 to Refl.
+-}
 
 {- | The components that a derivation can use: each component of the
 problem except the definition that holds the hole, which a derivation can
