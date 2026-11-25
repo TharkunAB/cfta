@@ -1450,45 +1450,59 @@ last argument of its head is `cong` with the head and the other arguments as
 a type application, as `cong @(plus x)`. A Cong at another argument is a
 match on its child, `(case p of Refl -> Refl)`, at the type of the Cong. The
 type application writes the index terms of the head as types: a constructor
-has a tick, and a list is a promoted list.
+has a tick, and a list is a promoted list. The cong of PLFH takes the
+function as a visible argument (forall (f :: a -> b) -> ...), so a second
+term form writes the head as a term, as `cong (plus x)`. GHC's check keeps
+the form that the cong in scope takes.
 -}
 
 {- | A derivation as a Haskell term with trans, sym, and cong. See Note
 [Writing a proof as a term].
 -}
 renderTerm :: Derivation -> Text
-renderTerm (Node step children) = case step of
+renderTerm = renderTermWith False
+
+{- | A derivation as a Haskell term, with the function of cong as a visible
+argument when the flag is set. See Note [Writing a proof as a term].
+-}
+renderTermWith :: Bool -> Derivation -> Text
+renderTermWith visible (Node step children) = case step of
     Refl -> "Refl"
     Use _ name arguments Forward -> application name arguments
     Use _ name arguments Backward -> "sym " <> parenthesized (application name arguments)
-    Trans -> Text.unwords ("trans" : map (parenthesized . renderTerm) children)
+    Trans -> Text.unwords ("trans" : map (parenthesized . term) children)
     Cong source [position]
         | [child] <- children
         , Just context <- lastContext source position ->
-            "cong @" <> parenthesized context <> " " <> parenthesized (renderTerm child)
+            "cong " <> context <> " " <> parenthesized (term child)
     Cong _ _
-        | [child] <- children -> "case " <> renderTerm child <> " of Refl -> Refl"
-    Intro body -> "\\Refl -> " <> renderTerm body
+        | [child] <- children -> "case " <> term child <> " of Refl -> Refl"
+    Intro body -> "\\Refl -> " <> term body
     Contradiction
-        | [call] <- children -> "case " <> renderTerm call <> " of {}"
+        | [call] <- children -> "case " <> term call <> " of {}"
     _ -> renderDerivation (Node step children)
   where
+    term = renderTermWith visible
     application name arguments = Text.unwords (name : fill arguments children)
     fill arguments rest = case (arguments, rest) of
         (Given index : more, _) -> renderIndexAt 11 index : fill more rest
-        (Child : more, child : rest') -> parenthesized (renderTerm child) : fill more rest'
+        (Child : more, child : rest') -> parenthesized (term child) : fill more rest'
         (Child : more, []) -> fill more []
-        ([], _) -> map (parenthesized . renderTerm) rest
+        ([], _) -> map (parenthesized . term) rest
     parenthesized text
         | Text.any (== ' ') text = "(" <> text <> ")"
         | otherwise = text
-    -- The head and the arguments before the last, when the position is the last.
+    -- The head and the arguments before the last, when the position is the
+    -- last: a term, or a type application.
     lastContext source position = case source of
         ICall function arguments
-            | position == length arguments - 1 -> Just (renderTypeIndex (ICall function (init arguments)))
+            | position == length arguments - 1 -> Just (head' (ICall function (init arguments)))
         ICon constructor arguments
-            | position == length arguments - 1 -> Just (renderTypeIndex (ICon constructor (init arguments)))
+            | position == length arguments - 1 -> Just (head' (ICon constructor (init arguments)))
         _ -> Nothing
+    head' index
+        | visible = renderIndexAt 11 index
+        | otherwise = "@" <> parenthesized (renderTypeIndex index)
 
 -- | An index term as a type: a constructor has a tick, and a list is a promoted list.
 renderTypeIndex :: Index -> Text
@@ -1527,8 +1541,8 @@ derivationUses (Node step children) = case step of
     _ -> concatMap derivationUses children
 
 {- | The candidates of a goal, smallest first: each derivation as a
-Haskell expression, once, and then in its term form when that differs (Note
-[Writing a proof as a term]). A derivation whose uses include all the uses
+Haskell expression, once, and then in its two term forms when they differ
+(Note [Writing a proof as a term]). A derivation whose uses include all the uses
 of an earlier candidate is left out, because the earlier candidate proves
 the goal with fewer equations. The candidates come from the first
 'limitDerivations' derivations.
@@ -1539,7 +1553,8 @@ candidates limits problem = go [] (take (limitDerivations limits) (derivations l
     go _ [] = []
     go earlier (derivation : rest)
         | any (`Set.isSubsetOf` used) earlier = go earlier rest
-        | otherwise = nubOrd [renderDerivation derivation, renderTerm derivation] <> go (used : earlier) rest
+        | otherwise =
+            nubOrd [renderDerivation derivation, renderTerm derivation, renderTermWith True derivation] <> go (used : earlier) rest
       where
         used =
             Set.fromList [(name, arguments, map renderDerivation proofs) | (name, arguments, proofs) <- derivationUses derivation]
