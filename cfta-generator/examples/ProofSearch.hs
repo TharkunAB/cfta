@@ -175,7 +175,7 @@ plusCongLeft =
 {- | Whether a candidate must come first or among the first three, whether a
 goal has no candidate, and whether a split must come first.
 -}
-data Expect = First Text | Among Text | Nothing' | FirstSplit Text
+data Expect = First Text | Among Text | Nothing' | FirstSplit Text | AnyCandidate | AnySplit
 
 -- | A hole: its name, its problem, and a fit that the search must find.
 data Hole = Hole Text Problem Expect
@@ -293,6 +293,144 @@ holes =
         ( FirstSplit
             "case xs of { [] -> Refl; x : xs' -> (case lengthReverseOnto xs' (x : acc) of Refl -> case plusSucc (size xs') (size acc) of Refl -> Refl) }"
         )
+    ]
+
+-- PLFH: the lemmas of the Induction chapter, with times, pow, and monus.
+
+times, pow, monus :: Index -> Index -> Index
+times m n = call "times" [m, n]
+pow m n = call "pow" [m, n]
+monus m n = call "monus" [m, n]
+
+-- | The equations of the Naturals chapter of PLFH.
+plfhEquations :: Equations
+plfhEquations =
+    equations
+        <> Map.fromList
+            [
+                ( "times"
+                ,
+                    [ Equation [PCon "Zero" [], PWild] zero
+                    , Equation [PCon "Succ" [PVar "m"], PVar "n"] (plus (var "n") (times (var "m") (var "n")))
+                    ]
+                )
+            ,
+                ( "pow"
+                ,
+                    [ Equation [PWild, PCon "Zero" []] (suc zero)
+                    , Equation [PVar "m", PCon "Succ" [PVar "n"]] (times (var "m") (pow (var "m") (var "n")))
+                    ]
+                )
+            ,
+                ( "monus"
+                ,
+                    [ Equation [PVar "m", PCon "Zero" []] (var "m")
+                    , Equation [PCon "Zero" [], PCon "Succ" [PWild]] zero
+                    , Equation [PCon "Succ" [PVar "m"], PCon "Succ" [PVar "n"]] (monus (var "m") (var "n"))
+                    ]
+                )
+            ]
+
+plfhSchemes :: Map.Map Name Scheme
+plfhSchemes = schemes <> Map.fromList [(name, Scheme [] [nat, nat] nat) | name <- ["times", "pow", "monus"]]
+
+-- | A lemma over naturals.
+natLemma :: Name -> [Name] -> Type -> Component
+natLemma name parameters = lemma name [(parameter, nat) | parameter <- parameters]
+
+-- | The lemmas of the Induction chapter, in the order of the chapter.
+plfhLemmas :: [Component]
+plfhLemmas =
+    [ plusAssoc
+    , natLemma "plusIdentityR" ["m"] (plus (var "m") zero =~ var "m")
+    , natLemma "plusSuc" ["m", "n"] (plus (var "m") (suc (var "n")) =~ suc (plus (var "m") (var "n")))
+    , plusComm
+    , natLemma
+        "plusSwap"
+        ["m", "n", "p"]
+        (plus (var "m") (plus (var "n") (var "p")) =~ plus (var "n") (plus (var "m") (var "p")))
+    , natLemma
+        "timesDistribPlus"
+        ["m", "n", "p"]
+        (times (plus (var "m") (var "n")) (var "p") =~ plus (times (var "m") (var "p")) (times (var "n") (var "p")))
+    , natLemma
+        "timesAssoc"
+        ["m", "n", "p"]
+        (times (times (var "m") (var "n")) (var "p") =~ times (var "m") (times (var "n") (var "p")))
+    , natLemma "timesZeroR" ["m"] (times (var "m") zero =~ zero)
+    , natLemma "timesSuccR" ["m", "n"] (times (var "m") (suc (var "n")) =~ plus (var "m") (times (var "m") (var "n")))
+    , natLemma "timesComm" ["m", "n"] (times (var "m") (var "n") =~ times (var "n") (var "m"))
+    , natLemma "zeroMonus" ["n"] (monus zero (var "n") =~ zero)
+    , natLemma
+        "monusPlusAssoc"
+        ["m", "n", "p"]
+        (monus (monus (var "m") (var "n")) (var "p") =~ monus (var "m") (plus (var "n") (var "p")))
+    , natLemma
+        "timesSwap"
+        ["m", "n", "p"]
+        (times (var "m") (times (var "n") (var "p")) =~ times (var "n") (times (var "m") (var "p")))
+    , natLemma
+        "timesInterchange"
+        ["a", "b", "c", "d"]
+        ( times (times (var "a") (var "b")) (times (var "c") (var "d"))
+            =~ times (times (var "a") (var "c")) (times (var "b") (var "d"))
+        )
+    , natLemma
+        "powPlus"
+        ["m", "n", "p"]
+        (pow (var "m") (plus (var "n") (var "p")) =~ times (pow (var "m") (var "n")) (pow (var "m") (var "p")))
+    , natLemma
+        "powTimes"
+        ["m", "n", "p"]
+        (pow (pow (var "m") (var "n")) (var "p") =~ pow (var "m") (times (var "n") (var "p")))
+    ]
+
+-- | A lemma of the chapter by name.
+plfhLemma :: Name -> Component
+plfhLemma name = case [c | c <- plfhLemmas, componentName c == name] of
+    c : _ -> c
+    [] -> error ("no PLFH lemma " <> Text.unpack name)
+
+-- | The lemmas of the chapter before a lemma: the ones that its proof can use.
+before :: Name -> [Component]
+before name = takeWhile ((/= name) . componentName) plfhLemmas
+
+-- | A hole in a clause of a PLFH lemma, with the lemmas before it.
+plfhClause :: Name -> [Index] -> [Name] -> Expect -> Hole
+plfhClause name arguments scope expect =
+    Hole (renderClause definition arguments) problem expect
+  where
+    definition = plfhLemma name
+    parameters = [parameter | Foreach parameter _ <- componentParameters definition]
+    goal = substituteType (Substitution (Map.fromList (zip parameters arguments)) Map.empty) (componentResult definition)
+    problem =
+        Problem
+            plfhEquations
+            plfhSchemes
+            datatypes
+            (Map.fromList (nats scope))
+            (before name)
+            []
+            (Just (Induction definition arguments))
+            goal
+
+plfhHoles :: [Hole]
+plfhHoles =
+    [ plfhClause "plusSwap" [var "m", var "n", var "p"] ["m", "n", "p"] AnyCandidate
+    , plfhClause "timesDistribPlus" [suc (var "m"), var "n", var "p"] ["m", "n", "p"] AnyCandidate
+    , plfhClause "timesAssoc" [suc (var "m"), var "n", var "p"] ["m", "n", "p"] AnyCandidate
+    , plfhClause "timesZeroR" [suc (var "m")] ["m"] AnyCandidate
+    , plfhClause "timesSuccR" [suc (var "m"), var "n"] ["m", "n"] AnyCandidate
+    , plfhClause "timesComm" [zero, var "n"] ["n"] AnyCandidate
+    , plfhClause "timesComm" [suc (var "m"), var "n"] ["m", "n"] AnyCandidate
+    , plfhClause "timesSwap" [var "m", var "n", var "p"] ["m", "n", "p"] AnyCandidate
+    , plfhClause "timesInterchange" [var "a", var "b", var "c", var "d"] ["a", "b", "c", "d"] AnyCandidate
+    , plfhClause "powPlus" [var "m", suc (var "k"), var "p"] ["m", "k", "p"] AnyCandidate
+    , plfhClause "powTimes" [var "m", var "n", suc (var "k")] ["m", "n", "k"] AnyCandidate
+    , plfhClause "timesZeroR" [var "m"] ["m"] AnySplit
+    , plfhClause "timesDistribPlus" [var "m", var "n", var "p"] ["m", "n", "p"] AnySplit
+    , plfhClause "timesAssoc" [var "m", var "n", var "p"] ["m", "n", "p"] AnySplit
+    , plfhClause "timesSuccR" [var "m", var "n"] ["m", "n"] AnySplit
     ]
 
 -- | A goal without a proof from the lemmas: the search must end without a candidate.
@@ -435,7 +573,7 @@ rightOf problem derivation left = case derivation of
 main :: IO ()
 main = do
     hSetBuffering stdout LineBuffering
-    failures <- fmap concat . mapM run $ holes <> [unprovable]
+    failures <- fmap concat . mapM run $ holes <> [unprovable] <> plfhHoles
     unless (null failures) $ do
         mapM_ Text.putStrLn failures
         exitFailure
@@ -443,13 +581,14 @@ main = do
     run (Hole name problem expect) = do
         start <- getMonotonicTime
         let goal = case problemGoal problem of
-                TCon ":~:" [TIndex l, TIndex r] -> (normalForm equations l, normalForm equations r)
+                TCon ":~:" [TIndex l, TIndex r] -> (normalForm (problemEquations problem) l, normalForm (problemEquations problem) r)
                 _ -> error "not an equality"
             found = search defaultLimits problem
             unsound = [renderDerivation d | d <- take 30 (searchDerivations found), not (proves problem d goal)]
             texts = take 3 (candidates defaultLimits problem)
             splitTexts = case expect of
                 FirstSplit _ -> take 2 (splits defaultLimits problem)
+                AnySplit -> take 2 (splits defaultLimits problem)
                 _ -> []
         _ <- evaluate (length unsound + sum (map Text.length texts))
         end <- getMonotonicTime
@@ -471,3 +610,5 @@ main = do
                 Among expected -> [name <> ": no candidate " <> expected | expected `notElem` texts]
                 Nothing' -> [name <> ": a candidate for a goal without a proof" | not (null texts)]
                 FirstSplit expected -> [name <> ": the first split is not " <> expected | take 1 splitTexts /= [expected]]
+                AnyCandidate -> [name <> ": no candidate" | null texts]
+                AnySplit -> [name <> ": no split" | null splitTexts]
