@@ -62,9 +62,9 @@ module Data.CFTA.Gen.Synthesis.Dependent (
     renderIndex,
 ) where
 
-import Control.Applicative ((<|>))
 import Control.Monad (foldM, zipWithM)
 import Data.Containers.ListUtils (nubOrd)
+import Data.List (sortOn)
 import Data.Map.Strict (Map)
 import qualified Data.Map.Strict as Map
 import Data.Maybe (fromMaybe, isJust, isNothing, listToMaybe, mapMaybe)
@@ -1430,12 +1430,39 @@ splitsWithin limits depth problem
         , Just constructors <- [datatypeName typ >>= (`Map.lookup` problemDatatypes problem)]
         , let possible = mapMaybe (splitBranch problem variable typ) constructors
         , not (null possible)
-        , Just branches <- [traverse solve possible]
+        , branches <- combinations (map alternatives possible)
         ]
   where
-    solve (value, problem') = do
-        body <- listToMaybe (candidates limits problem') <|> listToMaybe (splitsWithin limits (depth - 1) problem')
-        pure (renderIndex value <> " -> " <> (if "case " `Text.isPrefixOf` body then "(" <> body <> ")" else body))
+    alternatives (value, problem') =
+        [ renderIndex value <> " -> " <> (if "case " `Text.isPrefixOf` body then "(" <> body <> ")" else body)
+        | body <- take branchAlternatives (candidates limits problem' <> splitsWithin limits (depth - 1) problem')
+        ]
+
+{- | The most candidates of a branch that the splits of a variable use, and
+the most splits of a variable. See Note [Alternatives of a split].
+-}
+branchAlternatives, splitAlternatives :: Int
+branchAlternatives = 3
+splitAlternatives = 6
+
+{- | The splits of a variable from the alternatives of its branches: one
+alternative of each branch, the earlier alternatives first. See Note
+[Alternatives of a split].
+-}
+combinations :: [[Text]] -> [[Text]]
+combinations branches =
+    map (map snd) (take splitAlternatives (sortOn (sum . map fst) (mapM (zip [0 :: Int ..]) branches)))
+
+{- Note [Alternatives of a split]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+GHC can reject a candidate that the search accepts (see Note [Writing a proof
+as a term]), and a split is a candidate only when GHC accepts each of its
+branches. So the splits of a variable are alternatives: each branch gives its
+first branchAlternatives candidates, and a split takes one of each, in the
+order of the sum of their positions, at most splitAlternatives splits. The
+first split has the first candidate of each branch. A host that checks the
+candidates keeps the first split that GHC accepts.
+-}
 
 {- | The variables that a split can match on, in this order: a variable that
 blocks a stuck call of the goal (an argument where an equation of the

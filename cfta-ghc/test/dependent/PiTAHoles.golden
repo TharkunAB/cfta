@@ -7,6 +7,8 @@ Found hole: _ :: Succ (plus m3 n2) :~: plus n2 (Succ m3)
 
 Found hole: _ :: plus m2 Zero :~: m2
         case m of { Zero -> Refl; Succ m' -> (case plusZeroR m' of Refl -> Refl) }
+        case m of { Zero -> Refl; Succ m' -> cong @'Succ (plusZeroR m') }
+        case m of { Zero -> Refl; Succ m' -> stepCase m' Zero (plusZeroR m') }
 
 Found hole: _ :: Succ (plus m Zero) :~: Succ m
         plusZeroR (Succ m)
