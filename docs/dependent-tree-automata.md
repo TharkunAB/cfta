@@ -323,7 +323,9 @@ rewrite rules are on (GHC-83605), as for any proof; HaskLib turns the rules
 off in such a module.
 The example `cfta-proof-search` finds the corpus proof first for each of
 its HaskLib and PLFH holes, with the lemmas of the Induction and Lists
-chapters of PLFH in scope, and each hole takes at most 26 ms at `-O0`. For the rearrangement `plus (plus m n) (plus p q) :~: plus (plus
+chapters of PLFH in scope. With all 25 lemmas of both chapters in scope at
+once, as a module that imports both has them, each hole of the example
+takes at most 30 ms at `-O0`. For the rearrangement `plus (plus m n) (plus p q) :~: plus (plus
 m (plus n p)) q` it finds two uses of `plusAssoc`, where PLFH uses three.
 
 ## Plan

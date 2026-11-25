@@ -49,3 +49,8 @@ foldrPlusAppend (x : xs) ys = trans (cong @(plus x) (foldrPlusAppend xs ys)) (sy
 
 revAppendSplit :: forall a. foreach (xs :: [a]) -> foreach (ys :: [a]) -> rev (xs ++ ys) :~: (rev ys ++ rev xs)
 revAppendSplit xs ys = case xs of { [] -> sym (appendNilR (rev ys)); x : xs' -> (case revAppendSplit xs' ys of Refl -> case appendAssoc (rev ys) (rev xs') [x] of Refl -> Refl) }
+
+-- The term form of the step case of revInvolutive, with a promoted cons.
+revInvolutiveTerm :: forall a. foreach (xs :: [a]) -> rev (rev xs) :~: xs
+revInvolutiveTerm [] = Refl
+revInvolutiveTerm (x : xs) = trans (revAppend (rev xs) [x]) (cong @('(:) x) (revInvolutiveTerm xs))

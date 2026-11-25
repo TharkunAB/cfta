@@ -778,6 +778,31 @@ listHoles =
     , listClause "revAppend" [var "xs", var "ys"] (listScope ["xs", "ys"]) AnySplit
     ]
 
+{- | Holes with every lemma of the Induction and the Lists chapters in scope,
+as a module that imports both chapters has them: the scale that a typed hole
+meets.
+-}
+wideHoles :: [Hole]
+wideHoles =
+    [ wide "timesInterchange" [var "a", var "b", var "c", var "d"] (nats ["a", "b", "c", "d"])
+    , wide "timesSuccR" [suc (var "m"), var "n"] (nats ["m", "n"])
+    , wide "powTimes" [var "m", var "n", suc (var "k")] (nats ["m", "n", "k"])
+    , wide "revInvolutive" [cons (var "x") (var "xs")] (listScope ["x", "xs"])
+    , wide "foldrPlusAppend" [cons (var "x") (var "xs"), var "ys"] [("x", nat), ("xs", natList), ("ys", natList)]
+    ]
+  where
+    library = plfhLemmas <> listLemmas
+    wide name arguments scope =
+        Hole ("wide: " <> renderClause definition arguments) problem AnyCandidate
+      where
+        definition = case [c | c <- library, componentName c == name] of
+            c : _ -> c
+            [] -> error ("no lemma " <> Text.unpack name)
+        bindings = [(parameter, argument) | (Foreach parameter _, argument) <- zip (componentParameters definition) arguments]
+        goal = substituteType (Substitution (Map.fromList bindings) Map.empty) (componentResult definition)
+        problem =
+            Problem listEquations listSchemes datatypes (Map.fromList scope) library [] (Just (Induction definition arguments)) goal
+
 -- | A goal without a proof from the lemmas: the search must end without a candidate.
 unprovable :: Hole
 unprovable = outside "plusLeft m n = _" (nats ["m", "n"]) [plusZero, plusSucc] [] (plus (var "m") (var "n") =~ var "m") Nothing'
@@ -918,7 +943,8 @@ rightOf problem derivation left = case derivation of
 main :: IO ()
 main = do
     hSetBuffering stdout LineBuffering
-    failures <- fmap concat . mapM run $ holes <> [unprovable] <> plfhHoles <> indexedHoles <> listHoles <> [evidenceHole]
+    failures <-
+        fmap concat . mapM run $ holes <> [unprovable] <> plfhHoles <> indexedHoles <> listHoles <> [evidenceHole] <> wideHoles
     unless (null failures) $ do
         mapM_ Text.putStrLn failures
         exitFailure
