@@ -494,7 +494,8 @@ problem of Data.CFTA.Gen.Synthesis.Dependent:
   term-variable form TermVarTy, and a type variable of an index (the n of
   Vec a n) is a TyVarTy. Both are index variables. A promoted constructor is
   a constructor of an index term, and a family is a call of the function of
-  the family (T:plus is plus).
+  the family (T:plus is plus). A cast changes only the kind of an index
+  term, so the translation removes it.
 
 \* The equations are the branches of the axioms of the families that the
   types reach, and the schemes are the kinds of these families and the
@@ -860,6 +861,10 @@ indexOf named typ = case typ of
             IVar name -> Just (ICall name [argument'])
             ICall name arguments -> Just (ICall name (arguments <> [argument']))
             ICon _ _ -> Nothing
+    -- A cast changes only the kind: with n ~ 'Succ n1, GHC writes the field
+    -- y :: Fin ('Succ n2) of a match as y |> co to give it the kind
+    -- Fin ('Succ n1).
+    CastTy inner _ -> indexOf named inner
     _ -> Nothing
 
 -- | The variables of a type: type variables, term variables, and binders.
