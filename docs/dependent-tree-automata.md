@@ -328,6 +328,34 @@ once, as a module that imports both has them, each hole of the example
 takes at most 30 ms at `-O0`. For the rearrangement `plus (plus m n) (plus p q) :~: plus (plus
 m (plus n p)) q` it finds two uses of `plusAssoc`, where PLFH uses three.
 
+## The GHC host
+
+This section is a design. The host waits for the fork's fixes to typed holes
+(Wave 6B), and its API calls are not yet checked.
+
+A hole-fit plugin in `cfta-ghc` takes GHC's `TypedHole`, builds a `Problem`,
+runs `candidates` and `splits`, checks each candidate in `TcM`, and adds the
+ones that GHC accepts after GHC's own fits.
+
+| Part of the problem | From GHC |
+| --- | --- |
+| goal | the hole's type, zonked: a type constructor application is `TCon`, a promoted constructor `ICon`, a source-table family `T:f` applied to arguments `ICall f`, `TermVarTy x` the variable `x`, `TermAppTy f x` a call of `f` |
+| equations | the branches of each `T:f` family that the goal and the components name, from its `CoAxiom`: a promoted constructor in a left side is a constructor pattern, a variable a variable pattern |
+| schemes | the types of the data constructors and of the source-table functions |
+| datatypes | the data constructors of each type constructor that the problem names |
+| scope | the local term variables of the hole, with their types |
+| components | the candidates of the hole whose result type is an equality, or has the head of the goal's type: lemmas, constructors of relations, and functions; a `foreach` binder is a dependent parameter, and an invisible variable an implicit one |
+| induction | the definition that holds the hole and the clause's argument for each parameter: the right side of a given equality on the parameter in the hole's implications (as `n ~ 'Succ k` after a match on `n`), or the parameter itself |
+
+Each candidate text is parsed as an expression, renamed in the hole's local
+environment, and checked against the hole's type under its implications, as
+`tcCheckHoleFit` checks an identifier. A derivation has several texts: the
+case chain, the term form, and both with type applications for the type
+variables of each use (entry 5 of `pita-notes.md`). The host tries them in
+this order and keeps the first that GHC accepts. A split keeps a branch's
+first accepted candidate. The names `Refl`, `sym`, `trans`, and `cong` must
+be in scope for a form that uses them.
+
 ## Plan
 
 Each step is one change that can be reviewed:
