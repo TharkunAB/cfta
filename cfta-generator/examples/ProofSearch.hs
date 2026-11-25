@@ -585,6 +585,144 @@ transportHole name scope goal expected =
         )
         (First expected)
 
+-- PLFH: the lemmas of the Lists chapter, with map, rev, shunt, and foldr.
+
+mapList, foldPlus :: Index -> Index -> Index
+mapList f xs = call "map" [f, xs]
+foldPlus z xs = call "foldr" [call "plus" [], z, xs]
+
+rev :: Index -> Index
+rev xs = call "rev" [xs]
+
+shunt :: Index -> Index -> Index
+shunt xs ys = call "shunt" [xs, ys]
+
+singleton :: Index -> Index
+singleton x = cons x nil
+
+-- | The equations of the Lists chapter of PLFH.
+listEquations :: Equations
+listEquations =
+    plfhEquations
+        <> Map.fromList
+            [
+                ( "map"
+                ,
+                    [ Equation [PWild, PCon "[]" []] nil
+                    , Equation [PVar "f", PCon ":" [PVar "x", PVar "xs"]] (cons (call "f" [var "x"]) (mapList (var "f") (var "xs")))
+                    ]
+                )
+            ,
+                ( "rev"
+                , [Equation [PCon "[]" []] nil, Equation [PCon ":" [PVar "x", PVar "xs"]] (append (rev (var "xs")) (singleton (var "x")))]
+                )
+            ,
+                ( "shunt"
+                ,
+                    [ Equation [PCon "[]" [], PVar "ys"] (var "ys")
+                    , Equation [PCon ":" [PVar "x", PVar "xs"], PVar "ys"] (shunt (var "xs") (cons (var "x") (var "ys")))
+                    ]
+                )
+            ,
+                ( "foldr"
+                ,
+                    [ Equation [PWild, PVar "z", PCon "[]" []] (var "z")
+                    , Equation
+                        [PVar "f", PVar "z", PCon ":" [PVar "x", PVar "xs"]]
+                        (call "f" [var "x", call "foldr" [var "f", var "z", var "xs"]])
+                    ]
+                )
+            ]
+
+listSchemes :: Map.Map Name Scheme
+listSchemes =
+    plfhSchemes
+        <> Map.fromList
+            [ ("map", Scheme ["a", "b"] [functionOf (TVar "a") (TVar "b"), list] (TCon "[]" [TVar "b"]))
+            , ("rev", Scheme ["a"] [list] list)
+            , ("shunt", Scheme ["a"] [list, list] list)
+            , ("foldr", Scheme ["a", "b"] [functionOf (TVar "a") (functionOf (TVar "b") (TVar "b")), TVar "b", list] (TVar "b"))
+            ]
+
+functionOf :: Type -> Type -> Type
+functionOf argument result = TCon "->" [argument, result]
+
+natList :: Type
+natList = TCon "[]" [nat]
+
+-- | The lemmas of the Lists chapter, in the order of the chapter.
+listLemmas :: [Component]
+listLemmas =
+    [ plusAssoc
+    , lemma
+        "appendAssoc"
+        [("xs", list), ("ys", list), ("zs", list)]
+        (append (append (var "xs") (var "ys")) (var "zs") =~ append (var "xs") (append (var "ys") (var "zs")))
+    , lemma "appendNilR" [("xs", list)] (append (var "xs") nil =~ var "xs")
+    , Component
+        "mapAppend"
+        ["a", "b"]
+        [Foreach "f" (functionOf (TVar "a") (TVar "b")), Foreach "xs" list, Foreach "ys" list]
+        (mapList (var "f") (append (var "xs") (var "ys")) =~ append (mapList (var "f") (var "xs")) (mapList (var "f") (var "ys")))
+    , lemma
+        "revAppend"
+        [("xs", list), ("ys", list)]
+        (rev (append (var "xs") (var "ys")) =~ append (rev (var "ys")) (rev (var "xs")))
+    , lemma "revInvolutive" [("xs", list)] (rev (rev (var "xs")) =~ var "xs")
+    , lemma "shuntRev" [("xs", list), ("ys", list)] (shunt (var "xs") (var "ys") =~ append (rev (var "xs")) (var "ys"))
+    , lemma
+        "foldrPlusSeed"
+        [("xs", natList), ("z", nat)]
+        (foldPlus (var "z") (var "xs") =~ plus (foldPlus zero (var "xs")) (var "z"))
+    , lemma
+        "foldrPlusAppend"
+        [("xs", natList), ("ys", natList)]
+        (foldPlus zero (append (var "xs") (var "ys")) =~ plus (foldPlus zero (var "xs")) (foldPlus zero (var "ys")))
+    ]
+
+-- | A hole in a clause of a lemma of the Lists chapter, with the lemmas before it.
+listClause :: Name -> [Index] -> [(Name, Type)] -> Expect -> Hole
+listClause name arguments scope =
+    Hole (renderClause definition arguments) problem
+  where
+    definition = case [c | c <- listLemmas, componentName c == name] of
+        c : _ -> c
+        [] -> error ("no Lists lemma " <> Text.unpack name)
+    bindings = [(parameter, argument) | (Foreach parameter _, argument) <- zip (componentParameters definition) arguments]
+    goal = substituteType (Substitution (Map.fromList bindings) Map.empty) (componentResult definition)
+    earlier = takeWhile ((/= name) . componentName) listLemmas
+    problem =
+        Problem listEquations listSchemes datatypes (Map.fromList scope) earlier [] (Just (Induction definition arguments)) goal
+
+listScope :: [Name] -> [(Name, Type)]
+listScope names = [(name, if name `elem` ["x", "y"] then TVar "a" else list) | name <- names]
+
+listHoles :: [Hole]
+listHoles =
+    [ listClause
+        "appendAssoc"
+        [cons (var "x") (var "xs"), var "ys", var "zs"]
+        (listScope ["x", "xs", "ys", "zs"])
+        AnyCandidate
+    , listClause "appendNilR" [cons (var "x") (var "xs")] (listScope ["x", "xs"]) AnyCandidate
+    , listClause
+        "mapAppend"
+        [var "f", cons (var "x") (var "xs"), var "ys"]
+        (("f", functionOf (TVar "a") (TVar "b")) : listScope ["x", "xs", "ys"])
+        AnyCandidate
+    , listClause "revAppend" [nil, var "ys"] (listScope ["ys"]) AnyCandidate
+    , listClause "revAppend" [cons (var "x") (var "xs"), var "ys"] (listScope ["x", "xs", "ys"]) AnyCandidate
+    , listClause "revInvolutive" [cons (var "x") (var "xs")] (listScope ["x", "xs"]) AnyCandidate
+    , listClause "shuntRev" [cons (var "x") (var "xs"), var "ys"] (listScope ["x", "xs", "ys"]) AnyCandidate
+    , listClause "foldrPlusSeed" [cons (var "x") (var "xs"), var "z"] [("x", nat), ("xs", natList), ("z", nat)] AnyCandidate
+    , listClause
+        "foldrPlusAppend"
+        [cons (var "x") (var "xs"), var "ys"]
+        [("x", nat), ("xs", natList), ("ys", natList)]
+        AnyCandidate
+    , listClause "revAppend" [var "xs", var "ys"] (listScope ["xs", "ys"]) AnySplit
+    ]
+
 -- | A goal without a proof from the lemmas: the search must end without a candidate.
 unprovable :: Hole
 unprovable = outside "plusLeft m n = _" (nats ["m", "n"]) [plusZero, plusSucc] [] (plus (var "m") (var "n") =~ var "m") Nothing'
@@ -725,7 +863,7 @@ rightOf problem derivation left = case derivation of
 main :: IO ()
 main = do
     hSetBuffering stdout LineBuffering
-    failures <- fmap concat . mapM run $ holes <> [unprovable] <> plfhHoles <> indexedHoles
+    failures <- fmap concat . mapM run $ holes <> [unprovable] <> plfhHoles <> indexedHoles <> listHoles
     unless (null failures) $ do
         mapM_ Text.putStrLn failures
         exitFailure
