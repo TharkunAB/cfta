@@ -158,7 +158,7 @@ import GHC.Types.SrcLoc (unLoc)
 import GHC.Types.TyThing (TyThing (AConLike, AnId))
 import GHC.Types.Unique (Uniquable, getKey, getUnique)
 import GHC.Types.Unique.Set (nonDetEltsUniqSet)
-import GHC.Types.Var (Var, VarBndr (Bndr), binderVar, isCoVar, isId, isVisibleFunArg, varType)
+import GHC.Types.Var (Var, VarBndr (Bndr), binderVar, isCoVar, isId, isVisibleForAllTyFlag, isVisibleFunArg, varType)
 import GHC.Utils.Error (formatBulleted)
 import GHC.Utils.Outputable (
     PprStyle (PprDump),
@@ -261,6 +261,8 @@ proofs options candidates hole = case th_hole hole of
             -- the induction hypothesis needs its type.
             circular = Set.fromList [nameOf user | Just name <- [function], user <- nameSetElemsStable (users groups name), user /= name]
         globals <- filter ((`Set.notMember` circular) . fst) . catMaybes <$> traverse lookupCandidate candidates
+        -- See Note [Writing a proof as a term] in Data.CFTA.Gen.Synthesis.Dependent.
+        let limits = defaultLimits{Dependent.limitVisibleCong = any (visibleFirst . snd) [candidate | candidate@("cong", _) <- globals]}
         let names =
                 distinctNames (identifiers <> concatMap (variablesOf . snd) locals <> variablesOf goal <> concatMap variablesOf givens)
             context =
@@ -277,7 +279,7 @@ proofs options candidates hole = case th_hole hole of
         when (optionDebug options) . liftIO . hPutStrLn stderr $ case problem of
             Nothing -> "PiTA: the goal does not translate: " <> showPprUnsafe goal
             Just problem' ->
-                let found = Dependent.search defaultLimits problem'
+                let found = Dependent.search limits problem'
                  in show problem' <> "\nPiTA: " <> show (Dependent.searchStates found) <> " states"
         unless (null (optionTries options)) $ do
             types <- traverse (\identifier -> (,) identifier <$> liftZonkM (zonkTcType (idType identifier))) identifiers
@@ -303,8 +305,8 @@ proofs options candidates hole = case th_hole hole of
                 -- with another unique.
                 let terms = [identifier | identifier <- identifiers, Just (nameOf identifier) /= fmap nameOf function]
                  in firstAccepted (optionFits options) (logged function terms goal) $
-                        case Dependent.candidates defaultLimits problem' of
-                            [] -> Dependent.splits defaultLimits problem'
+                        case Dependent.candidates limits problem' of
+                            [] -> Dependent.splits limits problem'
                             direct -> direct
   where
     logged function identifiers goal text' = do
@@ -314,6 +316,13 @@ proofs options candidates hole = case th_hole hole of
             _ -> pure ()
         pure (null reason)
     zonked identifier = (,) (nameOf identifier) <$> liftZonkM (zonkTcType (idType identifier))
+    -- Whether the first visible binder of a type is a required type
+    -- argument, as the f of PLFH's cong :: forall (f :: a -> b) -> ...
+    visibleFirst typ = case typ of
+        ForAllTy _ (Bndr _ flag) body
+            | isVisibleForAllTyFlag flag -> True
+            | otherwise -> visibleFirst body
+        _ -> False
     clause :: Match GhcRn body -> Maybe (Text, [LPat GhcRn])
     clause match = case m_ctxt match of
         FunRhs{mc_fun = function} -> Just (nameOf (unLoc function), unLoc (m_pats match))

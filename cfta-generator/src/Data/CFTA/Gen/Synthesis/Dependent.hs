@@ -467,19 +467,24 @@ data Induction = Induction
 {- | The bounds of a search: the most states to expand, how many nodes the
 middle term of a @trans@ can have beyond the larger side of the goal, how
 much larger than the smallest derivation a listed derivation can be, and the
-most derivations that 'candidates' reads.
+most derivations that 'candidates' reads. The last field says whether the
+cong in scope takes its function as a visible argument (see Note [Writing a
+proof as a term]).
 -}
 data Limits = Limits
     { limitStates :: !Int
     , limitSlack :: !Int
     , limitCostSlack :: !Int
     , limitDerivations :: !Int
+    , limitVisibleCong :: !Bool
     }
     deriving (Show)
 
--- | Two thousand states, four more nodes, two more steps, and five hundred derivations.
+{- | Two thousand states, four more nodes, two more steps, five hundred
+derivations, and a cong whose function is a type argument.
+-}
 defaultLimits :: Limits
-defaultLimits = Limits{limitStates = 2000, limitSlack = 4, limitCostSlack = 2, limitDerivations = 500}
+defaultLimits = Limits{limitStates = 2000, limitSlack = 4, limitCostSlack = 2, limitDerivations = 500, limitVisibleCong = False}
 
 -- | The direction in which a derivation uses an equation.
 data Direction = Forward | Backward
@@ -1451,9 +1456,11 @@ a type application, as `cong @(plus x)`. A Cong at another argument is a
 match on its child, `(case p of Refl -> Refl)`, at the type of the Cong. The
 type application writes the index terms of the head as types: a constructor
 has a tick, and a list is a promoted list. The cong of PLFH takes the
-function as a visible argument (forall (f :: a -> b) -> ...), so a second
-term form writes the head as a term, as `cong (plus x)`. GHC's check keeps
-the form that the cong in scope takes.
+function as a visible argument (forall (f :: a -> b) -> ...), so for it the
+term form writes the head as a term, as `cong (plus x)`. The host knows the
+cong in scope and sets limitVisibleCong. The term form does not try both:
+GHC can loop on a visible argument to HaskLib's cong (entry 11 of the fork's
+pita-notes.md).
 -}
 
 {- | A derivation as a Haskell term with trans, sym, and cong. See Note
@@ -1541,8 +1548,8 @@ derivationUses (Node step children) = case step of
     _ -> concatMap derivationUses children
 
 {- | The candidates of a goal, smallest first: each derivation as a
-Haskell expression, once, and then in its two term forms when they differ
-(Note [Writing a proof as a term]). A derivation whose uses include all the uses
+Haskell expression, once, and then in its term form when that differs (Note
+[Writing a proof as a term]). A derivation whose uses include all the uses
 of an earlier candidate is left out, because the earlier candidate proves
 the goal with fewer equations. The candidates come from the first
 'limitDerivations' derivations.
@@ -1554,7 +1561,7 @@ candidates limits problem = go [] (take (limitDerivations limits) (derivations l
     go earlier (derivation : rest)
         | any (`Set.isSubsetOf` used) earlier = go earlier rest
         | otherwise =
-            nubOrd [renderDerivation derivation, renderTerm derivation, renderTermWith True derivation] <> go (used : earlier) rest
+            nubOrd [renderDerivation derivation, renderTermWith (limitVisibleCong limits) derivation] <> go (used : earlier) rest
       where
         used =
             Set.fromList [(name, arguments, map renderDerivation proofs) | (name, arguments, proofs) <- derivationUses derivation]
