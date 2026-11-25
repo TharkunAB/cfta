@@ -47,3 +47,6 @@ succOf h = case h of Refl -> Refl
 -- The commutativity lemma from HaskLib, used as a lemma.
 commAt :: foreach (m :: Nat) -> foreach (n :: Nat) -> plus m n :~: plus n m
 commAt m n = plusComm m n
+
+dropZero :: foreach (m :: Nat) -> foreach (n :: Nat) -> plus (plus m 'Zero) n :~: plus m n
+dropZero m _ = case plusZero m of Refl -> Refl

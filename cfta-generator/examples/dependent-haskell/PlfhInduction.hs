@@ -13,7 +13,7 @@ plusComm :: foreach (m :: Nat) -> foreach (n :: Nat) -> plus m n :~: plus n m
 plusComm = undefined
 
 plusSwap :: foreach (m :: Nat) -> foreach (n :: Nat) -> foreach (p :: Nat) -> plus m (plus n p) :~: plus n (plus m p)
-plusSwap m n p = case plusComm n p of Refl -> case plusAssoc m p n of Refl -> case plusComm (plus m p) n of Refl -> Refl
+plusSwap m n p = case plusAssoc m n p of Refl -> case plusComm m n of Refl -> case plusAssoc n m p of Refl -> Refl
 
 timesDistribPlus :: foreach (m :: Nat) -> foreach (n :: Nat) -> foreach (p :: Nat) -> times (plus m n) p :~: plus (times m p) (times n p)
 timesDistribPlus Zero _ _ = Refl
@@ -36,7 +36,7 @@ timesComm Zero n = case timesZeroR n of Refl -> Refl
 timesComm (Succ m) n = case timesComm m n of Refl -> case timesSuccR n m of Refl -> Refl
 
 timesSwap :: foreach (m :: Nat) -> foreach (n :: Nat) -> foreach (p :: Nat) -> times m (times n p) :~: times n (times m p)
-timesSwap m n p = case timesComm n p of Refl -> case timesAssoc m p n of Refl -> case timesComm (times m p) n of Refl -> Refl
+timesSwap m n p = case timesAssoc m n p of Refl -> case timesComm m n of Refl -> case timesAssoc n m p of Refl -> Refl
 
 timesInterchange :: foreach (a :: Nat) -> foreach (b :: Nat) -> foreach (c :: Nat) -> foreach (d :: Nat)
                  -> times (times a b) (times c d) :~: times (times a c) (times b d)
