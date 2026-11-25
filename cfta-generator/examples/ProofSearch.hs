@@ -433,6 +433,94 @@ plfhHoles =
     , plfhClause "timesSuccR" [var "m", var "n"] ["m", "n"] AnySplit
     ]
 
+-- Goals of relations and vectors.
+
+-- | The order of the naturals, @LE m n@.
+le :: Index -> Index -> Type
+le m n = TCon "LE" [TIndex m, TIndex n]
+
+-- | Vectors of a type, with a length.
+vec :: Type -> Index -> Type
+vec a n = TCon "Vec" [a, TIndex n]
+
+elementType :: Type
+elementType = TVar "a"
+
+-- | The constructors of LE and Vec, and functions on them.
+indexedComponents :: [Component]
+indexedComponents =
+    [ Component "ZleN" ["n"] [] (le zero (var "n"))
+    , Component "SleS" ["m", "n"] [Argument (le (var "m") (var "n"))] (le (suc (var "m")) (suc (var "n")))
+    , Component "VNil" ["a"] [] (vec elementType zero)
+    , Component
+        "VCons"
+        ["a", "n"]
+        [Argument elementType, Argument (vec elementType (var "n"))]
+        (vec elementType (suc (var "n")))
+    , Component
+        "vappend"
+        ["a", "m", "n"]
+        [Argument (vec elementType (var "m")), Argument (vec elementType (var "n"))]
+        (vec elementType (plus (var "m") (var "n")))
+    ]
+
+leRefl, plusMonoR, replicateV :: Component
+leRefl = Component "leRefl" [] [Foreach "n" nat] (le (var "n") (var "n"))
+plusMonoR =
+    Component
+        "plusMonoR"
+        ["p", "q"]
+        [Foreach "n" nat, Argument (le (var "p") (var "q"))]
+        (le (plus (var "n") (var "p")) (plus (var "n") (var "q")))
+replicateV = Component "replicateV" ["a"] [Foreach "n" nat, Argument elementType] (vec elementType (var "n"))
+
+-- | A hole of a relation or a vector, with its scope and an induction hypothesis.
+indexedHole :: Text -> [(Name, Type)] -> Maybe (Component, [Index]) -> Type -> Expect -> Hole
+indexedHole name scope induction goal =
+    Hole
+        name
+        (Problem equations schemes datatypes (Map.fromList scope) indexedComponents [] (uncurry Induction <$> induction) goal)
+
+-- | A hole in a clause of a definition: the goal is its result under the clause's arguments.
+indexedClause :: Component -> [Index] -> [(Name, Type)] -> Expect -> Hole
+indexedClause definition arguments scope =
+    indexedHole (renderClause definition arguments) scope (Just (definition, arguments)) goal
+  where
+    parameters = [name | Foreach name _ <- componentParameters definition]
+    goal = substituteType (Substitution (Map.fromList (zip parameters arguments)) Map.empty) (componentResult definition)
+
+indexedHoles :: [Hole]
+indexedHoles =
+    [ indexedHole "oneLeTwo = _" [] Nothing (le (suc zero) (suc (suc zero))) (First "SleS ZleN")
+    , indexedClause leRefl [zero] [] (First "ZleN")
+    , indexedClause leRefl [suc (var "n")] (nats ["n"]) (First "SleS (leRefl n)")
+    , indexedClause plusMonoR [zero] (nats ["p", "q"] <> [("pq", le (var "p") (var "q"))]) (First "pq")
+    , indexedClause
+        plusMonoR
+        [suc (var "n")]
+        (nats ["n", "p", "q"] <> [("pq", le (var "p") (var "q"))])
+        (First "SleS (plusMonoR n pq)")
+    , indexedHole
+        "twoOf x = _"
+        [("x", elementType)]
+        Nothing
+        (vec elementType (suc (suc zero)))
+        (First "VCons x (VCons x VNil)")
+    , indexedHole
+        "appendBoth xs ys = _"
+        (nats ["m", "n"] <> [("xs", vec elementType (var "m")), ("ys", vec elementType (var "n"))])
+        Nothing
+        (vec elementType (plus (var "m") (var "n")))
+        (First "vappend xs ys")
+    , indexedHole
+        "consFront x ys = _"
+        (nats ["n"] <> [("x", elementType), ("ys", vec elementType (var "n"))])
+        Nothing
+        (vec elementType (suc (var "n")))
+        (First "VCons x ys")
+    , indexedClause replicateV [suc (var "n")] (nats ["n"] <> [("x", elementType)]) (First "VCons x (replicateV n x)")
+    ]
+
 -- | A goal without a proof from the lemmas: the search must end without a candidate.
 unprovable :: Hole
 unprovable = outside "plusLeft m n = _" (nats ["m", "n"]) [plusZero, plusSucc] [] (plus (var "m") (var "n") =~ var "m") Nothing'
@@ -456,7 +544,7 @@ proves problem derivation (left, right) = case derivation of
         Just (parameters, implicits, (l, r), proofs) ->
             let (sideLeft, sideRight) = if direction == Forward then (l, r) else (r, l)
                 binders = Set.fromList (parameters <> implicits)
-                explicit = Substitution (Map.fromList (zip parameters arguments)) Map.empty
+                explicit = Substitution (Map.fromList (zip parameters [index | Given index <- arguments])) Map.empty
                 bound = do
                     first <- matchIndex binders explicit sideLeft left <|> complete binders explicit sideLeft
                     matchIndex binders first sideRight right <|> complete binders first sideRight
@@ -510,7 +598,7 @@ proof parameters of a lemma, the induction hypothesis, or a hypothesis.
 lookupRule :: Problem -> Name -> Maybe ([Name], [Name], (Index, Index), [Type])
 lookupRule problem name =
     case [ c
-         | c <- problemLemmas problem <> maybe [] (pure . inductionComponent) (problemInduction problem)
+         | c <- problemComponents problem <> maybe [] (pure . inductionComponent) (problemInduction problem)
          , componentName c == name
          ] of
         c : _ -> do
@@ -544,7 +632,7 @@ rightOf problem derivation left = case derivation of
     Node (Use _ name arguments direction) children -> do
         (parameters, implicits, (l, r), proofs) <- lookupRule problem name
         let (side, other) = if direction == Forward then (l, r) else (r, l)
-            explicit = Substitution (Map.fromList (zip parameters arguments)) Map.empty
+            explicit = Substitution (Map.fromList (zip parameters [index | Given index <- arguments])) Map.empty
             binders = Set.fromList (parameters <> implicits)
             bindProof substitution (proof, child) = do
                 (proofLeft, proofRight) <- sidesOf proof
@@ -573,7 +661,7 @@ rightOf problem derivation left = case derivation of
 main :: IO ()
 main = do
     hSetBuffering stdout LineBuffering
-    failures <- fmap concat . mapM run $ holes <> [unprovable] <> plfhHoles
+    failures <- fmap concat . mapM run $ holes <> [unprovable] <> plfhHoles <> indexedHoles
     unless (null failures) $ do
         mapM_ Text.putStrLn failures
         exitFailure
@@ -581,10 +669,11 @@ main = do
     run (Hole name problem expect) = do
         start <- getMonotonicTime
         let goal = case problemGoal problem of
-                TCon ":~:" [TIndex l, TIndex r] -> (normalForm (problemEquations problem) l, normalForm (problemEquations problem) r)
-                _ -> error "not an equality"
+                TCon ":~:" [TIndex l, TIndex r] -> Just (normalForm (problemEquations problem) l, normalForm (problemEquations problem) r)
+                _ -> Nothing
             found = search defaultLimits problem
-            unsound = [renderDerivation d | d <- take 30 (searchDerivations found), not (proves problem d goal)]
+            -- The check knows the steps of equality proofs only.
+            unsound = [renderDerivation d | Just sides <- [goal], d <- take 30 (searchDerivations found), not (proves problem d sides)]
             texts = take 3 (candidates defaultLimits problem)
             splitTexts = case expect of
                 FirstSplit _ -> take 2 (splits defaultLimits problem)
