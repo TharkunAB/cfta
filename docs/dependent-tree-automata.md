@@ -356,7 +356,7 @@ leaves the other one.
 | schemes | the kinds of the families, and the types of the promoted constructors |
 | datatypes | the data constructors of each data type that the problem reaches |
 | scope and hypotheses | the local variables of the hole (`ctl_bndrs` of the hole's location): a variable of an equality type is a hypothesis, and another variable is in the scope |
-| components | GHC's candidates of the hole whose types translate and whose results are an equality or have the type constructor of the goal. Not components: the local variables, the definition that holds the hole, and equalities between two variables (`Refl`, `sym`, `trans`), because the search has these steps itself |
+| components | GHC's candidates of the hole whose types translate and whose results are an equality or have the type constructor of the goal. Not components: the local variables, the definition that holds the hole, the definitions of the module that use it (from the module's definitions and uses, `tcg_dus`), because a fit that uses one loops, and equalities between two variables (`Refl`, `sym`, `trans`), because the search has these steps itself |
 | induction | the definition that holds the hole and the patterns of its clause. GHC 10.1 keeps the renamed `Match` of the clause in the error context of the hole's location (`MatchInCtxt`), so the plugin needs no source lookup |
 
 The plugin is in an `OPTIONS_GHC` pragma of the module with the holes, and
@@ -382,9 +382,6 @@ Not yet done:
 * A split is one text, with the first candidate of each branch. When GHC
   rejects a branch, the plugin loses the split. The core must give the
   candidates of each branch as alternatives.
-* A definition of the same module that depends on the definition that holds
-  the hole is a component, and a candidate that uses it typechecks and
-  loops.
 * The term form uses `sym`, `trans`, and `cong` without a check that they
   are in scope.
 * After the fork's hole fixes reach `_build/current`, GHC's own fits can
@@ -409,7 +406,7 @@ Each step is one change that can be reviewed:
    that a program uses each argument once.
 5. Partly done. The GHC host: the plugin `Data.CFTA.GHC.Dependent`, which
    checks its candidates in GHC (see The GHC host). Left: the alternatives
-   of the branches of a split, and circular same-module components.
+   of the branches of a split.
 
 The checker of the example uses the same normal forms as the automaton, so
 it tests only the bookkeeping of the automaton. The plugin's check

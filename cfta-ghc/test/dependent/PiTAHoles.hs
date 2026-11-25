@@ -40,3 +40,11 @@ data Vec a (n :: Nat) where
 -- A transport along a lemma of this module.
 vecPlusZero :: foreach (n :: Nat) -> Vec a n -> Vec a (plus n 'Zero)
 vecPlusZero n v = _
+
+-- A lemma that uses the definition of the hole is not a fit, because it
+-- loops: plusZeroR m is the fit, and plusZeroL m is not.
+plusZeroL :: foreach (m :: Nat) -> plus m 'Zero :~: m
+plusZeroL m = plusZeroLoop m
+
+plusZeroLoop :: foreach (m :: Nat) -> plus m 'Zero :~: m
+plusZeroLoop m = _

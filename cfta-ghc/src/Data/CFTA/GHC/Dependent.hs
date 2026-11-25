@@ -73,6 +73,7 @@ import GHC.Core.TyCon (
  )
 import GHC.Core.Type (coreView, filterOutInvisibleTypes, tyConsOfType, typeKind)
 import GHC.Data.Bag (bagToList, listToBag, mapBag, unitBag)
+import GHC.Data.OrdList (fromOL)
 import GHC.Driver.Env (runHsc)
 import GHC.Driver.Main (hscParseExpr)
 import GHC.Hs (GhcRn, HsConDetails (InfixCon, PrefixCon), HsMatchContext (FunRhs, mc_fun), LPat, Match (..), Pat (..))
@@ -83,7 +84,7 @@ import GHC.Tc.Errors.Hole.Plugin (HoleFitPlugin (..), HoleFitPluginR (..))
 import GHC.Tc.Gen.Expr (tcCheckMonoExpr)
 import GHC.Tc.Solver (simplifyTopWanteds)
 import GHC.Tc.Solver.Monad (runTcSEarlyAbort)
-import GHC.Tc.Types (TcTyThing (AGlobal, ATcId, tct_id))
+import GHC.Tc.Types (TcGblEnv (tcg_dus), TcTyThing (AGlobal, ATcId, tct_id))
 import GHC.Tc.Types.BasicTypes (TcBinder (TcIdBndr))
 import GHC.Tc.Types.Constraint (Hole (..), Implication (..), addSimples, isSolvedWC, mkImplicWC, mkNonCanonical)
 import GHC.Tc.Types.CtLoc (ctLocEnv, ctl_bndrs, ctl_ctxt)
@@ -92,6 +93,7 @@ import GHC.Tc.Utils.Env (tcExtendIdEnv, tcLookup)
 import GHC.Tc.Utils.Monad (
     TcM,
     captureConstraints,
+    getGblEnv,
     getLocalRdrEnv,
     getTcLevel,
     getTopEnv,
@@ -110,6 +112,17 @@ import GHC.Types.Error (errorsFound)
 import GHC.Types.Id (Id, idName, idType)
 import GHC.Types.Name (Name, NamedThing, getOccString)
 import GHC.Types.Name.Reader (extendLocalRdrEnvList, greName)
+import GHC.Types.Name.Set (
+    DefUses,
+    NameSet,
+    intersectsNameSet,
+    isEmptyNameSet,
+    minusNameSet,
+    nameSetElemsStable,
+    unionNameSet,
+    unionNameSets,
+    unitNameSet,
+ )
 import GHC.Types.SrcLoc (unLoc)
 import GHC.Types.TyThing (TyThing (AConLike, AnId))
 import GHC.Types.Unique (getKey, getUnique)
@@ -171,7 +184,10 @@ proofs options candidates hole = case th_hole hole of
         let environment = ctLocEnv (hole_loc hole')
             identifiers = [identifier | TcIdBndr identifier _ <- ctl_bndrs environment]
         locals <- traverse zonked identifiers
-        globals <- catMaybes <$> traverse lookupCandidate candidates
+        groups <- tcg_dus <$> getGblEnv
+        let function = listToMaybe [unLoc name | MatchInCtxt match <- ctl_ctxt environment, FunRhs{mc_fun = name} <- [m_ctxt match]]
+            circular = Set.fromList (maybe [] (map nameOf . nameSetElemsStable . users groups) function)
+        globals <- filter ((`Set.notMember` circular) . fst) . catMaybes <$> traverse lookupCandidate candidates
         let enclosing = listToMaybe [found | MatchInCtxt match <- ctl_ctxt environment, Just found <- [clause match]]
             names =
                 Map.fromList
@@ -210,6 +226,23 @@ proofs options candidates hole = case th_hole hole of
     clause match = case m_ctxt match of
         FunRhs{mc_fun = function} -> Just (nameOf (unLoc function), unLoc (m_pats match))
         _ -> Nothing
+
+{- | The definitions of the module that use a definition, directly or through
+other definitions, with the definition: from the definitions and the uses of
+the module's binding groups. A component that uses the definition of the
+hole typechecks in place of the hole, and loops. A binding group that holds
+a definition uses it.
+-}
+users :: DefUses -> Name -> NameSet
+users groups name = go (unitNameSet name)
+  where
+    go found
+        | isEmptyNameSet (found' `minusNameSet` found) = found
+        | otherwise = go found'
+      where
+        found' =
+            unionNameSets
+                (found : [defs | (Just defs, uses) <- fromOL groups, intersectsNameSet (defs `unionNameSet` uses) found])
 
 -- | The first texts that a check accepts: at most the given number.
 firstAccepted :: Int -> (Text -> TcM Bool) -> [Text] -> TcM [Text]
