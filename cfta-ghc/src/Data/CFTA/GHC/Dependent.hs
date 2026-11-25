@@ -503,7 +503,11 @@ problem of Data.CFTA.Gen.Synthesis.Dependent:
   translate has no equations, so that the search keeps its calls closed.
 
 \* A local variable of an equality type (as the ih of a step case) is a
-  hypothesis. The other local variables are the scope.
+  hypothesis. The other local variables are the scope. The fork can give a
+  hole the top-level definitions of its module as local variables, with
+  their polymorphic types (remIrrefl in PLFH's Confluence). Such a type does
+  not translate as the type of a local variable, so the definition is a
+  component, from GHC's candidates.
 
 \* The components are GHC's candidates whose types translate and whose
   results matter for the goal: an equality, a type constructor in the goal
@@ -536,7 +540,7 @@ holeProblem context = do
             [ component
             | (name, typ) <- contextGlobals context
             , Just name /= enclosing
-            , name `notElem` map fst (contextLocals context)
+            , name `notElem` map fst locals
             , Just component <- [componentOf name typ]
             , not (combinator (componentResult component))
             ]
