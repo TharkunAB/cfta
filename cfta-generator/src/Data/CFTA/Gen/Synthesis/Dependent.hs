@@ -633,11 +633,30 @@ data Slot = Dependent !Name | Ordinary | Fixed !Index
 -- | The rules of a problem: its lemmas, its hypotheses, and the induction hypothesis.
 problemRules :: Problem -> [Rule]
 problemRules problem =
-    mapMaybe (componentRule Lemma (const True)) (usableComponents problem)
+    concatMap lemmaRules (usableComponents problem)
         <> mapMaybe hypothesisRule (problemHypotheses problem)
         <> maybe [] inductionRules (problemInduction problem)
   where
     equations = problemEquations problem
+    -- An ordinary argument of a lemma is a child proof when it is an
+    -- equality, and else a variable of the scope. See Note [Bindings from
+    -- fixed arguments].
+    lemmaRules component =
+        [ instantiateFixed
+            fixed
+            rule{ruleShape = slots, ruleProofs = [typ | (Argument typ, Ordinary) <- zip (componentParameters component) slots]}
+        | Just rule <- [componentRule Lemma (const True) component]
+        , slots <- traverse lemmaSlot (componentParameters component)
+        , Just fixed <- [fixedBindings component rule slots]
+        ]
+    lemmaSlot parameter = case parameter of
+        Foreach name _ -> [Dependent name]
+        Argument typ
+            | isJust (equalitySides (normalType equations typ)) -> [Ordinary]
+            | otherwise -> [Fixed (IVar name) | (name, scoped) <- Map.toList (problemScope problem), sameHead typ scoped]
+    sameHead typ scoped = case (typ, normalType equations scoped) of
+        (TCon name _, TCon name' _) -> name == name'
+        _ -> False
     componentRule source allowed component = do
         (left, right) <- equalitySides (normalType equations (componentResult component))
         let arguments = [name | Foreach name _ <- componentParameters component]
@@ -680,26 +699,25 @@ problemRules problem =
                 }
         | Just rule <- [componentRule InductionHypothesis (const True) component]
         , slots <- traverse slotChoices (zip (componentParameters component) (clause <> repeat (IVar "")))
-        , Just fixed <- [fixedBindings rule slots]
+        , Just fixed <- [fixedBindings component rule slots]
         ]
-      where
-        -- See Note [Bindings from fixed arguments].
-        fixedBindings rule slots =
-            foldM
-                ( \substitution (typ, name) -> do
-                    scoped <- Map.lookup name (problemScope problem)
-                    matchType (ruleBinders rule) substitution typ (normalType equations scoped)
-                )
-                emptySubstitution
-                [(typ, name) | (Argument typ, Fixed (IVar name)) <- zip (componentParameters component) slots]
-        instantiateFixed fixed rule =
-            rule
-                { ruleBinders = ruleBinders rule `Set.difference` Map.keysSet (substitutionIndices fixed)
-                , ruleLeft = substituteIndex (substitutionIndices fixed) (ruleLeft rule)
-                , ruleRight = substituteIndex (substitutionIndices fixed) (ruleRight rule)
-                , ruleProofs = map (substituteType fixed) (ruleProofs rule)
-                , ruleTypes = [(name, substituteType fixed typ) | (name, typ) <- ruleTypes rule]
-                }
+    -- See Note [Bindings from fixed arguments].
+    fixedBindings component rule slots =
+        foldM
+            ( \substitution (typ, name) -> do
+                scoped <- Map.lookup name (problemScope problem)
+                matchType (ruleBinders rule) substitution typ (normalType equations scoped)
+            )
+            emptySubstitution
+            [(typ, name) | (Argument typ, Fixed (IVar name)) <- zip (componentParameters component) slots]
+    instantiateFixed fixed rule =
+        rule
+            { ruleBinders = ruleBinders rule `Set.difference` Map.keysSet (substitutionIndices fixed)
+            , ruleLeft = substituteIndex (substitutionIndices fixed) (ruleLeft rule)
+            , ruleRight = substituteIndex (substitutionIndices fixed) (ruleRight rule)
+            , ruleProofs = map (substituteType fixed) (ruleProofs rule)
+            , ruleTypes = [(name, substituteType fixed typ) | (name, typ) <- ruleTypes rule]
+            }
     slotChoices (parameter, old) = case parameter of
         Foreach name _ -> [Dependent name]
         Argument _ ->
@@ -723,6 +741,11 @@ matching. An argument that is a fixed variable of the scope binds them
 instead: the type of the parameter matches the type of the variable. The
 rule is then m1 :~: n1, as a hypothesis is, and it rewrites the goal
 Succ m1 :~: Succ n1 to Refl.
+
+A lemma from evidence, as bumpDeterm :: BumpFin c x y1 -> BumpFin c x y2 ->
+y1 :~: y2, has the same problem. Each of its ordinary parameters that is not
+an equality is a fixed variable of the scope with the same type constructor,
+in each combination that matches.
 -}
 
 {- | The components that a derivation can use: each component of the
