@@ -55,6 +55,7 @@ module Data.CFTA.Gen.Synthesis.Dependent (
     search,
     derivations,
     candidates,
+    splits,
     renderDerivation,
     renderIndex,
 ) where
@@ -63,7 +64,7 @@ import Control.Monad (foldM, zipWithM)
 import Data.Containers.ListUtils (nubOrd)
 import Data.Map.Strict (Map)
 import qualified Data.Map.Strict as Map
-import Data.Maybe (isJust, mapMaybe)
+import Data.Maybe (isJust, listToMaybe, mapMaybe)
 import qualified Data.Sequence as Seq
 import Data.Set (Set)
 import qualified Data.Set as Set
@@ -425,13 +426,15 @@ data Scheme = Scheme
     deriving (Eq, Show, Read)
 
 {- | A proof search: the equations, the types of the constructors and the
-functions, the types of the variables in scope, the lemmas, the hypotheses in
-scope (a name and an equality type each), the induction hypothesis, and the
-goal. See Note [Typed bindings].
+functions, the constructors of each data type (by the name of its type
+constructor, in order), the types of the variables in scope, the lemmas, the
+hypotheses in scope (a name and an equality type each), the induction
+hypothesis, and the goal. See Note [Typed bindings].
 -}
 data Problem = Problem
     { problemEquations :: !Equations
     , problemSchemes :: !(Map Name Scheme)
+    , problemDatatypes :: !(Map Name [Name])
     , problemScope :: !(Map Name Type)
     , problemLemmas :: ![Component]
     , problemHypotheses :: ![(Name, Type)]
@@ -912,6 +915,99 @@ candidates limits problem = go [] (take (limitDerivations limits) (derivations l
       where
         used =
             Set.fromList [(name, arguments, map renderDerivation proofs) | (name, arguments, proofs) <- derivationUses derivation]
+
+{- Note [Case splits]
+~~~~~~~~~~~~~~~~~~~~
+A hole that holds a whole proof by induction, as `plusComm m n = _`, needs a
+match on a dependent argument before the induction hypothesis can apply. A
+split is a candidate of the form
+
+    case n of { Zero -> plusZero m; Succ n' -> (case plusSucc m n' of Refl -> ...) }
+
+The search splits on a variable of the scope with a data type that blocks a
+call of the goal: an argument of a stuck call where an equation of the
+function has a constructor pattern. Each constructor of the type gives a
+branch: a new problem with a fresh variable for each field, the goal and the
+hypotheses with the constructor in place of the variable, and the clause
+arguments of the induction hypothesis with it too. So in the branch of
+`Succ n'` the induction hypothesis can use `n'`. The match on a dependent
+argument refines the types of the branch, as a pattern of the clause does.
+
+The split is outside the automaton: each branch is its own search. A split
+is a candidate only when each branch has a candidate, and it uses the first
+candidate of each branch. Splits go one level deep.
+-}
+
+{- | The candidates of a hole that split on a variable, one for each variable
+that blocks a call of the goal, in the order of the variables in the goal.
+See Note [Case splits].
+-}
+splits :: Limits -> Problem -> [Text]
+splits limits problem =
+    [ "case " <> variable <> " of { " <> Text.intercalate "; " branches <> " }"
+    | variable <- blocking
+    , Just typ <- [Map.lookup variable (problemScope problem)]
+    , Just constructors <- [datatypeOf typ >>= (`Map.lookup` problemDatatypes problem)]
+    , Just branches <- [traverse (branch variable typ) constructors]
+    ]
+  where
+    equations = problemEquations problem
+    goal = normalType equations (problemGoal problem)
+    blocking = nubOrd [variable | index <- typeIndices goal, variable <- blockers index]
+    -- The variables at the places where an equation of a stuck call has a
+    -- constructor pattern.
+    blockers index = case index of
+        IVar _ -> []
+        ICon _ arguments -> concatMap blockers arguments
+        ICall function arguments ->
+            [ variable
+            | Equation patterns _ <- Map.findWithDefault [] function equations
+            , (PCon _ _, IVar variable) <- zip patterns arguments
+            , variable `Map.member` problemScope problem
+            ]
+                <> concatMap blockers arguments
+    datatypeOf typ = case typ of
+        TCon name _ -> Just name
+        _ -> Nothing
+    branch variable typ constructor = do
+        Scheme variables argumentTypes result <- Map.lookup constructor (problemSchemes problem)
+        instantiation <- matchType (Set.fromList variables) emptySubstitution result typ
+        let fieldTypes = map (substituteType instantiation) argumentTypes
+            fields = freshFields variable typ fieldTypes
+            value = ICon constructor (map IVar fields)
+            replace = substituteIndex (Map.singleton variable value)
+            replaceType = substituteType (Substitution (Map.singleton variable value) Map.empty)
+            problem' =
+                problem
+                    { problemScope = Map.fromList (zip fields fieldTypes) <> Map.delete variable (problemScope problem)
+                    , problemHypotheses = [(name, replaceType hypothesis) | (name, hypothesis) <- problemHypotheses problem]
+                    , problemInduction =
+                        (\induction -> induction{inductionArguments = map replace (inductionArguments induction)})
+                            <$> problemInduction problem
+                    , problemGoal = replaceType (problemGoal problem)
+                    }
+        body <- listToMaybe (candidates limits problem')
+        pure (renderIndex value <> " -> " <> (if "case " `Text.isPrefixOf` body then "(" <> body <> ")" else body))
+    -- A field of the type of the variable gets the variable's name with a
+    -- prime, as n' of Succ n'. The element of a list xs gets x. Each name is
+    -- fresh in the scope.
+    freshFields variable typ fieldTypes = go (Map.keysSet (problemScope problem)) (zip [1 :: Int ..] fieldTypes)
+      where
+        go _ [] = []
+        go taken ((position, fieldType) : rest) =
+            let base
+                    | fieldType == typ = variable <> "'"
+                    | Text.length variable > 1 && Text.last variable == 's' = Text.init variable
+                    | otherwise = variable <> Text.pack (show position)
+                name = until (`Set.notMember` taken) (<> "'") base
+             in name : go (Set.insert name taken) rest
+
+-- | The index terms of a type.
+typeIndices :: Type -> [Index]
+typeIndices typ = case typ of
+    TCon _ arguments -> concatMap typeIndices arguments
+    TVar _ -> []
+    TIndex index -> [index]
 
 -- | An index term as a Haskell expression.
 renderIndex :: Index -> Text
