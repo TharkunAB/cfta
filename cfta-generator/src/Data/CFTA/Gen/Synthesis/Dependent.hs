@@ -1721,12 +1721,14 @@ candidates keeps the first split that GHC accepts.
 {- | The variables that a split can match on, in this order: a variable that
 blocks a stuck call of the goal (an argument where an equation of the
 function has a constructor pattern), a variable at a place of the goal where
-a constructor of the goal's type has a constructor in its result, and a
+a constructor of the goal's type has a constructor in its result, a
 variable of the scope whose type has constructors among the components (a
-value of a relation, as the evidence @p :: LE m n@).
+value of a relation, as the evidence @p :: LE m n@), and a variable on one
+side of an equality in the goal whose other side is a constructor term (the
+@b@ of @Either (Not ('TNat :~: b)) ('TNat :~: b)@).
 -}
 splitVariables :: Problem -> [Name]
-splitVariables problem = nubOrd (blocking <> constructed <> evidence)
+splitVariables problem = nubOrd (blocking <> constructed <> evidence <> compared)
   where
     equations = problemEquations problem
     scope = problemScope problem
@@ -1759,6 +1761,16 @@ splitVariables problem = nubOrd (blocking <> constructed <> evidence)
         , Just constructors <- [Map.lookup name (problemDatatypes problem)]
         , any (`elem` map componentName (problemComponents problem)) constructors
         ]
+    compared =
+        [ variable
+        | TCon ":~:" [TIndex left, TIndex right] <- equalities goal
+        , (IVar variable, ICon _ _) <- [(left, right), (right, left)]
+        , variable `Map.member` scope
+        ]
+    equalities typ = case typ of
+        TCon ":~:" _ -> [typ]
+        TCon _ arguments -> concatMap equalities arguments
+        _ -> []
 
 {- Note [Absurd arguments]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~
