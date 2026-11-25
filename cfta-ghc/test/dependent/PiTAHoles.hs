@@ -48,3 +48,9 @@ plusZeroL m = plusZeroLoop m
 
 plusZeroLoop :: foreach (m :: Nat) -> plus m 'Zero :~: m
 plusZeroLoop m = _
+
+-- A match on evidence gives the hole givens (m ~ 'Succ m1), and the
+-- induction hypothesis on the fields proves the goal.
+leAntisym :: LE m n -> LE n m -> m :~: n
+leAntisym ZleN ZleN = Refl
+leAntisym (SleS p) (SleS q) = _

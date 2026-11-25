@@ -20,6 +20,7 @@ fits only.
 
 > -fplugin-opt=Data.CFTA.GHC.Dependent:fits=6    the number of fits
 > -fplugin-opt=Data.CFTA.GHC.Dependent:debug     print each hole's problem
+> -fplugin-opt=Data.CFTA.GHC.Dependent:try=TEXT  check TEXT at each hole, and print the result
 
 The module builds only with the GHC 10.1 of the fork.
 -}
@@ -29,13 +30,14 @@ module Data.CFTA.GHC.Dependent (
 
 import Control.Applicative ((<|>))
 import Control.Exception (SomeException, try)
-import Control.Monad (guard, when)
+import Control.Monad (forM_, guard, unless, when)
 import Control.Monad.IO.Class (liftIO)
 import Data.Char (isDigit)
+import Data.Containers.ListUtils (nubOrd)
 import Data.Function (on)
 import Data.List (isPrefixOf, nubBy)
 import qualified Data.Map.Strict as Map
-import Data.Maybe (catMaybes, listToMaybe, mapMaybe)
+import Data.Maybe (catMaybes, fromMaybe, listToMaybe, mapMaybe)
 import qualified Data.Set as Set
 import Data.Text (Text)
 import qualified Data.Text as Text
@@ -59,6 +61,7 @@ import qualified Data.CFTA.Gen.Synthesis.Dependent as Dependent
 import GHC.Core.Coercion.Axiom (CoAxBranch (..), closedTyFamCoAxiom_maybe, coAxiomBranches, fromBranches)
 import GHC.Core.ConLike (ConLike (RealDataCon))
 import GHC.Core.DataCon (dataConTyCon)
+import GHC.Core.Predicate (EqRel (NomEq), Pred (EqPred), classifyPredType)
 import GHC.Core.TyCo.Compare (eqType)
 import GHC.Core.TyCo.Rep (Type (..))
 import GHC.Core.TyCon (
@@ -87,26 +90,35 @@ import GHC.Tc.Errors.Hole.Plugin (HoleFitPlugin (..), HoleFitPluginR (..))
 import GHC.Tc.Errors.Types (TcRnMessage)
 import GHC.Tc.Gen.Expr (tcCheckMonoExpr)
 import GHC.Tc.Solver (simplifyTopWanteds)
-import GHC.Tc.Solver.Monad (runTcSEarlyAbort)
+import GHC.Tc.Solver.Monad (runTcS)
 import GHC.Tc.Types (TcGblEnv (tcg_dus), TcTyThing (AGlobal, ATcId, tct_id))
 import GHC.Tc.Types.BasicTypes (TcBinder (TcIdBndr))
-import GHC.Tc.Types.Constraint (Hole (..), Implication (..), addSimples, isSolvedWC, mkImplicWC, mkNonCanonical)
-import GHC.Tc.Types.CtLoc (ctLocEnv, ctl_bndrs, ctl_ctxt)
+import GHC.Tc.Types.Constraint (
+    Hole (..),
+    ImplicStatus (IC_Unsolved),
+    Implication (..),
+    addSimples,
+    isSolvedWC,
+    mkImplicWC,
+    mkNonCanonical,
+ )
+import GHC.Tc.Types.CtLoc (ctLocEnv, ctl_bndrs, ctl_ctxt, ctl_rdr)
 import GHC.Tc.Types.ErrCtxt (HsCtxt (MatchInCtxt))
 import GHC.Tc.Utils.Env (tcExtendIdEnv, tcLookup)
 import GHC.Tc.Utils.Monad (
     TcM,
     captureConstraints,
     getGblEnv,
-    getLocalRdrEnv,
     getTcLevel,
     getTopEnv,
     liftZonkM,
     newTcEvBinds,
     newTcRef,
     readTcRef,
+    setCtLocM,
     setLocalRdrEnv,
     setTcLevel,
+    tcExtendLexicalGivens,
     tryTc,
     writeTcRef,
  )
@@ -118,6 +130,7 @@ import GHC.Types.Error (
     defaultDiagnosticOpts,
     errorsFound,
     getErrorMessages,
+    getMessages,
  )
 import GHC.Types.Id (Id, idName, idType, setIdName)
 import GHC.Types.Name (Name, NamedThing, getOccName, getOccString, tidyNameOcc)
@@ -137,9 +150,22 @@ import GHC.Types.SrcLoc (unLoc)
 import GHC.Types.TyThing (TyThing (AConLike, AnId))
 import GHC.Types.Unique (Uniquable, getKey, getUnique)
 import GHC.Types.Unique.Set (nonDetEltsUniqSet)
-import GHC.Types.Var (Var, VarBndr (Bndr), binderVar, isId, isVisibleFunArg, varType)
+import GHC.Types.Var (Var, VarBndr (Bndr), binderVar, isCoVar, isId, isVisibleFunArg, varType)
 import GHC.Utils.Error (formatBulleted)
-import GHC.Utils.Outputable (SDoc, showPprUnsafe, text)
+import GHC.Utils.Outputable (
+    PprStyle (PprDump),
+    SDoc,
+    dcolon,
+    neverQualify,
+    ppr,
+    showPprUnsafe,
+    showSDocUnsafe,
+    text,
+    vcat,
+    withPprStyle,
+    ($$),
+    (<+>),
+ )
 
 -- | The plugin: proof search for typed holes.
 plugin :: Plugin
@@ -149,19 +175,21 @@ plugin =
         , pluginRecompile = purePlugin
         }
 
--- | The options of the plugin: the number of fits, and whether to print each hole's problem.
+-- | The options of the plugin: the number of fits, whether to print each hole's problem, and texts to check at each hole.
 data Options = Options
     { optionFits :: Int
     , optionDebug :: Bool
+    , optionTries :: [Text]
     }
 
 -- | The options from the command line: @fits=N@ (six by default) and @debug@.
 readOptions :: [CommandLineOption] -> Maybe Options
-readOptions = foldl (\options option -> options >>= set option) (Just (Options 6 False))
+readOptions = foldl (\options option -> options >>= set option) (Just (Options 6 False []))
   where
     set option options = case break (== '=') option of
         ("fits", '=' : value) -> (\count -> options{optionFits = count}) <$> readMaybe value
         ("debug", "") -> Just options{optionDebug = True}
+        ("try", '=' : text') -> Just options{optionTries = optionTries options <> [Text.pack text']}
         _ -> Nothing
 
 {- | The plugin with some options. GHC gives the candidates of a hole before
@@ -196,16 +224,16 @@ proofs options candidates hole = case th_hole hole of
             enclosing = listToMaybe [found | MatchInCtxt match <- ctl_ctxt environment, Just found <- [clause match]]
             bound = [identifier | TcIdBndr identifier _ <- ctl_bndrs environment]
             identifiers = bound <> aliases goal bound (maybe [] (concatMap patternVariables . snd) enclosing)
+            givens = [varType given | implication <- th_implics hole, given <- ic_given implication]
         locals <- traverse zonked identifiers
         groups <- tcg_dus <$> getGblEnv
         let function = listToMaybe [unLoc name | MatchInCtxt match <- ctl_ctxt environment, FunRhs{mc_fun = name} <- [m_ctxt match]]
-            circular = Set.fromList (maybe [] (map nameOf . nameSetElemsStable . users groups) function)
+            -- The definitions that use the definition of the hole, without it:
+            -- the induction hypothesis needs its type.
+            circular = Set.fromList [nameOf user | Just name <- [function], user <- nameSetElemsStable (users groups name), user /= name]
         globals <- filter ((`Set.notMember` circular) . fst) . catMaybes <$> traverse lookupCandidate candidates
         let names =
-                Map.fromList
-                    [ (getKey (getUnique variable), nameOf variable)
-                    | variable <- identifiers <> concatMap (variablesOf . snd) locals
-                    ]
+                distinctNames (identifiers <> concatMap (variablesOf . snd) locals <> variablesOf goal <> concatMap variablesOf givens)
             context =
                 Context
                     { contextGoal = goal
@@ -213,6 +241,7 @@ proofs options candidates hole = case th_hole hole of
                     , contextGlobals = globals
                     , contextClause = enclosing
                     , contextNames = names
+                    , contextGivens = givens
                     }
             problem = holeProblem context
         when (optionDebug options) . liftIO . hPutStrLn stderr $ case problem of
@@ -220,13 +249,28 @@ proofs options candidates hole = case th_hole hole of
             Just problem' ->
                 let found = Dependent.search defaultLimits problem'
                  in show problem' <> "\nPiTA: " <> show (Dependent.searchStates found) <> " states"
+        unless (null (optionTries options)) $ do
+            types <- traverse (\identifier -> (,) identifier <$> liftZonkM (zonkTcType (idType identifier))) identifiers
+            liftIO . hPutStrLn stderr . showSDocUnsafe . withPprStyle (PprDump neverQualify) $
+                vcat [ppr identifier <+> dcolon <+> ppr typ | (identifier, typ) <- types]
+                    $$ text "goal"
+                    <+> ppr goal
+        forM_ (optionTries options) $ \text' -> do
+            reason <-
+                rejection hole [identifier | identifier <- identifiers, Just (nameOf identifier) /= fmap nameOf function] goal text'
+            liftIO . hPutStrLn stderr $ "PiTA: try " <> Text.unpack text' <> ": " <> fromMaybe "accepted" reason
         case problem of
             Nothing -> pure []
             Just problem' ->
-                firstAccepted (optionFits options) (logged identifiers goal) $
-                    case Dependent.candidates defaultLimits problem' of
-                        [] -> Dependent.splits defaultLimits problem'
-                        direct -> direct
+                -- The definition of the hole is not a local variable of the
+                -- check: a recursive call has its polymorphic type from the
+                -- signature, and the binder stack has its monomorphic one,
+                -- with another unique.
+                let terms = [identifier | identifier <- identifiers, Just (nameOf identifier) /= fmap nameOf function]
+                 in firstAccepted (optionFits options) (logged terms goal) $
+                        case Dependent.candidates defaultLimits problem' of
+                            [] -> Dependent.splits defaultLimits problem'
+                            direct -> direct
   where
     logged identifiers goal text' = do
         reason <- rejection hole identifiers goal text'
@@ -286,30 +330,43 @@ candidates].
 -}
 rejection :: TypedHole -> [Id] -> Type -> Text -> TcM (Maybe String)
 rejection hole locals goal source = do
+    let givens = concatMap ic_given (th_implics hole)
+        -- The term variables of the givens, as the fork's own hole fits have them.
+        terms = [variable | given <- givens, variable <- variablesOf (varType given), isId variable, not (isCoVar variable)]
+        scope = nubBy ((==) `on` idName) (locals <> terms)
+        -- The local environment of the hole: its location, the names of its
+        -- local variables and of the variables of the patterns, and the
+        -- givens of its implications.
+        inHole action = case th_hole hole of
+            Nothing -> action
+            Just hole' -> do
+                let location = hole_loc hole'
+                setCtLocM location . setLocalRdrEnv (extendLocalRdrEnvList (ctl_rdr (ctLocEnv location)) (map idName locals)) $
+                    tcExtendIdEnv scope (tcExtendLexicalGivens givens action)
     environment <- getTopEnv
     parsed <- liftIO (try (runHsc environment (hscParseExpr (Text.unpack source))))
     case parsed of
         Left (exception :: SomeException) -> pure (Just (show exception))
         Right expression -> do
-            (remaining, messages) <- tryTc $ do
-                names <- getLocalRdrEnv
-                (renamed, _) <- setLocalRdrEnv (extendLocalRdrEnvList names (map idName locals)) (rnLExpr expression)
+            (remaining, messages) <- tryTc . inHole $ do
+                (renamed, _) <- rnLExpr expression
                 level <- case th_implics hole of
                     innermost : _ -> pure (ic_tclvl innermost)
                     [] -> getTcLevel
-                (_, wanteds) <- setTcLevel level . captureConstraints . tcExtendIdEnv locals $ tcCheckMonoExpr renamed goal
+                (_, wanteds) <- setTcLevel level . captureConstraints $ tcCheckMonoExpr renamed goal
                 relevants <- traverse cloneWantedCtEv (bagToList (th_relevant_cts hole))
                 binds <- newTcEvBinds
-                let wrap constraints implication = mkImplicWC (unitBag implication{ic_wanted = constraints, ic_binds = binds})
+                let wrap constraints implication =
+                        mkImplicWC (unitBag implication{ic_wanted = constraints, ic_binds = binds, ic_status = IC_Unsolved})
                     wrapped = foldl wrap (addSimples wanteds (mapBag mkNonCanonical (listToBag relevants))) (th_implics hole)
-                runTcSEarlyAbort (simplifyTopWanteds wrapped)
+                fst <$> runTcS (simplifyTopWanteds wrapped)
             pure $ case remaining of
                 _
                     | errorsFound messages ->
                         Just (concatMap (showPprUnsafe . message) (bagToList (getErrorMessages messages)))
                 Just wanteds | isSolvedWC wanteds -> Nothing
                 Just wanteds -> Just ("unsolved: " <> showPprUnsafe wanteds)
-                Nothing -> Just "the check failed"
+                Nothing -> Just ("the check failed: " <> concatMap (showPprUnsafe . message) (bagToList (getMessages messages)))
 
 -- | The text of an error of the typechecker.
 message :: MsgEnvelope TcRnMessage -> SDoc
@@ -335,8 +392,9 @@ lookupCandidate candidate = case candidate of
 {- | What the plugin knows of a hole: its type, the local variables (the
 innermost first), the candidates of GHC's hole fits, the clause of the
 definition that holds the hole (the definition's name and the patterns of
-its arguments), and the source names of the variables by their uniques.
-See Note [Tidied holes].
+its arguments), the source names of the variables by their uniques (see
+Note [Tidied holes]), and the givens of the hole's implications (see Note
+[Givens of a hole]).
 -}
 data Context = Context
     { contextGoal :: Type
@@ -344,6 +402,7 @@ data Context = Context
     , contextGlobals :: [(Text, Type)]
     , contextClause :: Maybe (Text, [LPat GhcRn])
     , contextNames :: Map.Map Word64 Text
+    , contextGivens :: [Type]
     }
 
 {- Note [Tidied holes]
@@ -351,10 +410,30 @@ data Context = Context
 GHC tidies the type of a hole before it calls the plugin: a variable whose
 name another variable of the message also has gets a new name, so that the
 m of plusZeroR m = _ can be m1 in the hole's type. The local variables are
-not tidied. Tidying keeps the uniques, so the plugin names each variable of
-the goal by the source name of the local variable or type variable with the
-same unique.
+not tidied. Tidying keeps the uniques, so the plugin names each variable by
+its unique: the local variables first, with their source names, then the
+variables of their types, of the goal, and of the givens. The search names
+its variables by text, and two variables of one name are one variable for
+it: the m of a signature and the m of a constructor's field (SleS :: LE m n
+-> LE ('Succ m) ('Succ n)). So a variable whose name an earlier variable
+has gets a number.
 -}
+
+-- | Distinct names for variables, by their uniques. See Note [Tidied holes].
+distinctNames :: [Var] -> Map.Map Word64 Text
+distinctNames = go Map.empty Set.empty
+  where
+    go names _ [] = names
+    go names taken (variable : rest)
+        | key `Map.member` names = go names taken rest
+        | otherwise = go (Map.insert key name names) (Set.insert name taken) rest
+      where
+        key = getKey (getUnique variable)
+        base = nameOf variable
+        name = fresh (1 :: Int) base
+        fresh k candidate
+            | candidate `Set.member` taken = fresh (k + 1) (base <> Text.pack (show k))
+            | otherwise = candidate
 
 {- Note [A hole as a problem]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -392,9 +471,9 @@ translate: the search finds them again by unification.
 -- | The problem of a hole, or 'Nothing' when the goal does not translate. See Note [A hole as a problem].
 holeProblem :: Context -> Maybe Problem
 holeProblem context = do
-    goal <- typeOf named (contextGoal context)
+    goal <- given <$> typeOf named (contextGoal context)
     let enclosing = fst <$> contextClause context
-        locals = [(name, typ') | (name, typ) <- contextLocals context, Just name /= enclosing, Just typ' <- [typeOf nameOf typ]]
+        locals = [(name, given typ') | (name, typ) <- contextLocals context, Just name /= enclosing, Just typ' <- [typeOf named typ]]
         hypotheses = [(name, typ) | (name, typ@(Dependent.TCon ":~:" _)) <- locals]
         scope = Map.fromList [(name, typ) | (name, typ) <- locals, not (isEquality typ)]
         components =
@@ -408,11 +487,13 @@ holeProblem context = do
             ]
         definition = do
             (name, patterns) <- contextClause context
-            typ <- lookup name (contextLocals context) <|> lookup name (contextGlobals context)
+            -- The global type has the definition's type variables; the local
+            -- one has them as rigid variables.
+            typ <- lookup name (contextGlobals context) <|> lookup name (contextLocals context)
             component <- componentOf name typ
             arguments <- traverse patternIndex patterns
             guard (length arguments == length (componentParameters component))
-            pure (Induction component arguments)
+            pure (Induction (generalised component) arguments)
         sources =
             contextGoal context
                 : map snd (contextLocals context)
@@ -436,6 +517,7 @@ holeProblem context = do
         Dependent.TCon ":~:" _ -> True
         _ -> False
     named variable = Map.findWithDefault (nameOf variable) (getKey (getUnique variable)) (contextNames context)
+    given = substituteGivens named (map fst (contextLocals context)) (contextGivens context)
     relevant goal result = case (result, goal) of
         (Dependent.TCon ":~:" _, _) -> True
         (Dependent.TCon name _, Dependent.TCon name' _) -> name == name'
@@ -445,6 +527,91 @@ holeProblem context = do
     combinator result = case result of
         Dependent.TCon ":~:" [Dependent.TIndex (IVar _), Dependent.TIndex (IVar _)] -> True
         _ -> False
+
+{- Note [Givens of a hole]
+~~~~~~~~~~~~~~~~~~~~~~~~~~
+A match on evidence, as on SleS p in leAntisym (SleS p) (SleS q) = _,
+leaves the hole's type in the terms of the definition's signature
+(m :~: n), and gives the equalities of the match as givens of the hole's
+implications (m ~ 'Succ m1). GHC uses the givens when it checks a candidate,
+and the search must use them too. So the plugin substitutes each given
+whose one side is an index variable in the goal and in the types of the
+local variables, until nothing changes. The plugin unifies the givens (a
+constructor is injective, and a call is opaque), so that two matches give
+their fields one name: with m ~ 'Succ a and m ~ 'Succ b, a and b are one
+variable. Between two variables, the variable that is not local gets the
+local one.
+-}
+
+{- | A type with the givens of a hole substituted. See Note [Givens of a
+hole]. The names are of the local variables.
+-}
+substituteGivens :: (Var -> Text) -> [Text] -> [Type] -> Dependent.Type -> Dependent.Type
+substituteGivens named locals givens = Dependent.substituteType (Dependent.Substitution (Map.map (apply solved) solved) Map.empty)
+  where
+    equations =
+        [ (left', right')
+        | predicate <- givens
+        , EqPred NomEq left right <- [classifyPredType predicate]
+        , Just left' <- [indexOf named left]
+        , Just right' <- [indexOf named right]
+        ]
+    -- First-order unification of the givens, with injective constructors
+    -- and opaque calls.
+    solved = foldl unify Map.empty equations
+    unify substitution (left, right) = case (resolve substitution left, resolve substitution right) of
+        (left', right') | left' == right' -> substitution
+        (IVar a, IVar b)
+            | a `elem` locals -> bind b (IVar a)
+            | otherwise -> bind a (IVar b)
+        (IVar a, right') -> bind a right'
+        (left', IVar b) -> bind b left'
+        (ICon c arguments, ICon c' arguments')
+            | c == c' && length arguments == length arguments' -> foldl unify substitution (zip arguments arguments')
+        _ -> substitution
+      where
+        bind name index
+            | name `occursIn` apply substitution index = substitution
+            | otherwise = Map.insert name index substitution
+    resolve substitution index = case index of
+        IVar name | Just index' <- Map.lookup name substitution -> resolve substitution index'
+        _ -> index
+    apply substitution index = case index of
+        IVar name -> maybe index (apply substitution) (Map.lookup name substitution)
+        ICon c arguments -> ICon c (map (apply substitution) arguments)
+        ICall f arguments -> ICall f (map (apply substitution) arguments)
+    occursIn name index = case index of
+        IVar name' -> name == name'
+        ICon _ arguments -> any (occursIn name) arguments
+        ICall _ arguments -> any (occursIn name) arguments
+
+{- | A component with its free variables as type variables. The type of the
+definition that holds the hole can be the definition's monomorphic type,
+with the type variables of its signature free, and the induction hypothesis
+must instantiate them.
+-}
+generalised :: Component -> Component
+generalised component = component{componentTypeVariables = componentTypeVariables component <> free}
+  where
+    bound = componentTypeVariables component <> [name | Foreach name _ <- componentParameters component]
+    free =
+        nubOrd
+            [ name
+            | typ <- componentResult component : map parameterType (componentParameters component)
+            , name <- typeNames typ
+            , name `notElem` bound
+            ]
+    parameterType parameter = case parameter of
+        Foreach _ typ -> typ
+        Argument typ -> typ
+    typeNames typ = case typ of
+        Dependent.TVar name -> [name]
+        Dependent.TCon _ arguments -> concatMap typeNames arguments
+        Dependent.TIndex index -> indexNames index
+    indexNames index = case index of
+        IVar name -> [name]
+        ICon _ arguments -> concatMap indexNames arguments
+        ICall _ arguments -> concatMap indexNames arguments
 
 -- | Whether a type constructor is a data type of values: not a class, a family, or a promoted constructor.
 isDatatype :: TyCon -> Bool

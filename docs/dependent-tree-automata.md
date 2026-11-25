@@ -341,9 +341,12 @@ only with the fork (GHC 10.1), and it works on `_build/current`:
 For each hole, the plugin translates the hole to a `Problem`, runs
 `candidates`, and runs `splits` when `candidates` finds nothing. It checks
 each text in GHC, as GHC's own hole fits check an identifier: it parses the
-text, renames it with the local variables of the hole in scope, checks it
-against the hole's type, and solves the wanteds under the hole's
-implications. It gives the texts that GHC accepts as fits, before GHC's own
+text, renames it in the hole's local environment (its reader environment,
+its local variables, and the givens of its implications, as the fork's own
+hole fits restore them), checks it against the hole's type, and solves the
+wanteds under the hole's implications. The definition of the hole is not a
+local variable of the check, because a recursive call has the polymorphic
+type of the signature. It gives the texts that GHC accepts as fits, before GHC's own
 fits. A hole that does not translate gets GHC's fits only. A derivation has
 two forms, the case chain and the term form, so that a form that GHC rejects
 leaves the other one.
@@ -355,7 +358,8 @@ leaves the other one.
 | equations | the branches of the axioms of the closed families that the problem reaches: a promoted constructor in a left side is a constructor pattern, a variable a variable pattern. A family with a branch that does not translate has no equations |
 | schemes | the kinds of the families, and the types of the promoted constructors |
 | datatypes | the data constructors of each data type that the problem reaches |
-| scope and hypotheses | the local variables of the hole (`ctl_bndrs` of the hole's location): a variable of an equality type is a hypothesis, and another variable is in the scope |
+| scope and hypotheses | the local variables of the hole (`ctl_bndrs` of the hole's location): a variable of an equality type is a hypothesis, and another variable is in the scope. A variable of a variable pattern on a `foreach` argument is not in the binder stack, and the goal has a copy of it: the plugin finds it by its name |
+| givens | the equalities of a match on evidence (`m ~ 'Succ m1` for `leAntisym (SleS p) (SleS q) = _`), unified, and substituted in the goal and in the types of the local variables |
 | components | GHC's candidates of the hole whose types translate and whose results are an equality or have the type constructor of the goal. Not components: the local variables, the definition that holds the hole, the definitions of the module that use it (from the module's definitions and uses, `tcg_dus`), because a fit that uses one loops, and equalities between two variables (`Refl`, `sym`, `trans`), because the search has these steps itself |
 | induction | the definition that holds the hole and the patterns of its clause. GHC 10.1 keeps the renamed `Match` of the clause in the error context of the hole's location (`MatchInCtxt`), so the plugin needs no source lookup |
 
