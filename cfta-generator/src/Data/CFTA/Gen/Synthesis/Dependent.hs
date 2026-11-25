@@ -1318,9 +1318,14 @@ renderTypeIndex index = case index of
     ICon ":" [element, rest]
         | Just elements <- promoted rest -> "'[" <> Text.intercalate ", " (map renderTypeIndex (element : elements)) <> "]"
         | otherwise -> "(" <> argument element <> " ': " <> renderTypeIndex rest <> ")"
-    ICon constructor arguments -> Text.unwords (("'" <> constructor) : map argument arguments)
-    ICall function arguments -> Text.unwords (function : map argument arguments)
+    ICon constructor arguments
+        | symbolic constructor -> Text.unwords (("'(" <> constructor <> ")") : map argument arguments)
+        | otherwise -> Text.unwords (("'" <> constructor) : map argument arguments)
+    ICall function arguments
+        | symbolic function -> Text.unwords (("(" <> function <> ")") : map argument arguments)
+        | otherwise -> Text.unwords (function : map argument arguments)
   where
+    symbolic = Text.all (`elem` ("!#$%&*+./<=>?@\\^|-~:" :: String))
     argument term = case term of
         ICon _ (_ : _) | not (isList term) -> "(" <> renderTypeIndex term <> ")"
         ICall _ (_ : _) -> "(" <> renderTypeIndex term <> ")"
