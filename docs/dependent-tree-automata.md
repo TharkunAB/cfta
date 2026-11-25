@@ -145,10 +145,11 @@ each value of that argument.
    side of the conclusion against the subterms of the goal's sides, as the
    triggers of E-matching in an SMT solver do. The construction checks each
    match: the normal form of `B σ` must be the goal type.
-2. **Rewrites.** For an equality goal, the middle term of `trans` is a side
-   of the goal with one subterm replaced by the other side of an equation
-   that matches it, in normal form. So the middle terms come from the
-   equations, not from a guess.
+2. **Rewrites.** For an equality goal, a step replaces a subterm of the left
+   side by the other side of an equation that matches it, in normal form.
+   So the terms between the two sides come from the equations, not from a
+   guess. A side of an equation that is a bare variable does not start a
+   rewrite, as a trigger of E-matching does not.
 
 A use of an equation needs a binding for each of its dependent parameters.
 The search for equality goals leaves out an equation whose dependent
@@ -170,8 +171,16 @@ form. Its transitions:
 | --- | --- | --- |
 | `Refl` | none | `l` and `r` are equal; then no other transition |
 | a use of a lemma, a hypothesis, or the induction hypothesis | the proofs of its ordinary parameters | the use concludes `l :~: r` forward, or `r :~: l` (then it stands for `sym`) |
-| `Trans` | `(l, m)` and `(m, r)` | `m` is a rewrite of `l` or of `r`, and no larger than the larger side plus a slack |
-| `Cong` | `(li, ri)` for each argument `i` where they differ | `l` and `r` have one head: a constructor or a stuck call |
+| a rewrite step | the proofs of the use's ordinary parameters, and `(l', r)` | a use at a subterm of `l` gives `l'`, no larger than the larger side plus a slack |
+
+An equational proof is a chain of rewrite steps from `l` to `r` (Birkhoff),
+so only the left side moves, and the right side of a chain stays fixed. A
+step at a subterm stands for a `cong` around the use, and the chain for a
+`trans` of its steps; the search gives each derivation in that form. The
+number of states grows with the terms that the steps reach, not with pairs
+of terms. An earlier version moved both sides with `trans` middles and
+`cong` decompositions: it needed 2000 states (truncated) and 3.1 s for
+`timesInterchange`, against 61 states and 26 ms for the chains.
 
 `sym` stands only at the leaves, as the backward use of an equation. The
 induction hypothesis is a call of the enclosing definition whose dependent
@@ -181,13 +190,16 @@ argument. So `plusComm m k` is one in `plusComm m (Succ k) = _`, and
 `lengthReverseOnto xs (x : acc)` is one in `lengthReverseOnto (x : xs) acc
 = _`.
 
-The construction starts at the goal state and adds the states that the
-transitions name, breadth first, up to a limit. The table is an explicit
-cfta automaton with cycles, and `termsByCost` of cfta lists its terms by
-size, smallest first. This is congruence closure with a proof for each
-equality: the first term of the goal state is the smallest proof by tree
-size. Flatt et al. minimize DAG size instead. The cfta e-graph has no
-explanations, so the automaton gives the proofs as its terms.
+The construction starts at the goal state and grows by depth, one round at a
+time. The table is an explicit cfta automaton with cycles, and
+`termsByCost` of cfta lists its terms by cost, cheapest first. The cost is
+the number of uses, and `Refl` costs nothing. A derivation of cost `c` lies
+within `c + 1` rounds, so the construction stops when the cheapest
+derivation costs less than the number of rounds. This is congruence closure
+with a proof for each equality: the first term of the goal state is the
+proof with the fewest uses, counted in a tree. Flatt et al. minimize DAG
+size instead. The cfta e-graph has no explanations, so the automaton gives
+the proofs as its terms.
 
 ### What the automaton does not decide
 
@@ -256,7 +268,8 @@ candidate without `plusSucc` in the step case of `plusComm` does not. At
 rewrite rules are on (GHC-83605), as for any proof; HaskLib turns the rules
 off in such a module.
 The example `cfta-proof-search` finds the corpus proof first for each of
-its holes. For the rearrangement `plus (plus m n) (plus p q) :~: plus (plus
+its HaskLib and PLFH holes, also with the lemmas of the Induction chapter of
+PLFH in scope, and each hole takes at most 26 ms at `-O0`. For the rearrangement `plus (plus m n) (plus p q) :~: plus (plus
 m (plus n p)) q` it finds two uses of `plusAssoc`, where PLFH uses three.
 
 ## Plan
