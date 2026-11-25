@@ -61,6 +61,7 @@ module Data.CFTA.Gen.Synthesis.Dependent (
     renderIndex,
 ) where
 
+import Control.Applicative ((<|>))
 import Control.Monad (foldM, zipWithM)
 import Data.Containers.ListUtils (nubOrd)
 import Data.Map.Strict (Map)
@@ -429,10 +430,13 @@ data Scheme = Scheme
 
 {- | A search: the equations, the types of the constructors and the
 functions of index terms, the constructors of each data type (by the name of
-its type constructor, in order), the types of the variables in scope, the
-components (lemmas, constructors, and functions), the hypotheses in scope (a
-name and an equality type each), the induction hypothesis, and the goal. See
-Note [Typed bindings].
+its type constructor, in order), the types of the variables of the scope,
+the components (lemmas, constructors, and functions), the hypotheses in
+scope (a name and an equality type each), the induction hypothesis, and the
+goal. The variables of the scope are terms: a type variable or an index
+variable of a type that is not a term, as the @m@ of
+@leTrans :: LE m n -> LE n p -> LE m p@, is not one of them. See Note [Typed
+bindings].
 -}
 data Problem = Problem
     { problemEquations :: !Equations
@@ -446,9 +450,12 @@ data Problem = Problem
     }
     deriving (Show)
 
-{- | The definition that holds the hole, and the index terms of its dependent
-parameters in the clause, in order. For @plusComm m (Succ k) = _@ these are
-@m@ and @Succ k@. See Note [The induction hypothesis].
+{- | The definition that holds the hole, and its arguments in the clause, one
+for each parameter in order: an index term for a dependent parameter, and
+the variable or the constructor pattern for an ordinary one. For
+@plusComm m (Succ k) = _@ these are @m@ and @Succ k@, and for
+@leTrans (SleS p) q = _@ they are @SleS p@ and @q@. See Note [The induction
+hypothesis].
 -}
 data Induction = Induction
     { inductionComponent :: !Component
@@ -565,6 +572,13 @@ hypothesis: m is the same, and k is inside Succ k. In
 `lengthReverseOnto xs (x : acc)` is one too, because xs is inside x : xs.
 The lexicographic order on structural subterms is well founded, so every
 clause of the definition that follows this rule terminates.
+
+An ordinary argument counts too: the clause's argument of an ordinary
+parameter is a variable, or a constructor pattern after a split. A call can
+pass a variable of the scope that is that argument or inside it, so
+`leTrans p q` is an induction hypothesis in the branch of
+`leTrans (SleS p) (SleS q)`. An ordinary argument that the search builds is
+neither smaller nor equal.
 -}
 
 -- | An equation that a derivation can use.
@@ -591,7 +605,7 @@ data Rule = Rule
 -- | The rules of a problem: its lemmas, its hypotheses, and the induction hypothesis.
 problemRules :: Problem -> [Rule]
 problemRules problem =
-    mapMaybe (componentRule Lemma (const True)) (problemComponents problem)
+    mapMaybe (componentRule Lemma (const True)) (usableComponents problem)
         <> mapMaybe hypothesisRule (problemHypotheses problem)
         <> maybe [] (maybe [] pure . inductionRule) (problemInduction problem)
   where
@@ -619,14 +633,28 @@ problemRules problem =
     inductionRule (Induction component clause) =
         componentRule InductionHypothesis (inductionDecreases component clause) component
 
+{- | The components that a derivation can use: each component of the
+problem except the definition that holds the hole, which a derivation can
+call only as the induction hypothesis.
+-}
+usableComponents :: Problem -> [Component]
+usableComponents problem = case problemInduction problem of
+    Just induction ->
+        [ component
+        | component <- problemComponents problem
+        , componentName component /= componentName (inductionComponent induction)
+        ]
+    Nothing -> problemComponents problem
+
 {- | Whether a use of the definition that holds the hole decreases its
-dependent arguments. See Note [The induction hypothesis].
+arguments, when a dependent parameter takes its binding and an ordinary one
+an unknown term. See Note [The induction hypothesis].
 -}
 inductionDecreases :: Component -> [Index] -> Substitution -> Bool
 inductionDecreases component clause substitution =
     decreases
-        [ Map.findWithDefault (IVar name) name (substitutionIndices substitution)
-        | Foreach name _ <- componentParameters component
+        [ (\name -> Map.findWithDefault (IVar name) name (substitutionIndices substitution)) <$> parameterName parameter
+        | parameter <- componentParameters component
         ]
         clause
 
@@ -636,17 +664,21 @@ parameterName parameter = case parameter of
     Foreach name _ -> Just name
     Argument _ -> Nothing
 
--- | Whether the arguments are lexicographically smaller than the clause's arguments.
-decreases :: [Index] -> [Index] -> Bool
+{- | Whether the arguments are lexicographically smaller than the clause's
+arguments. An unknown argument (Nothing) is neither smaller nor equal.
+-}
+decreases :: [Maybe Index] -> [Index] -> Bool
 decreases arguments clause = case (arguments, clause) of
-    (argument : arguments', old : clause')
+    (Just argument : arguments', old : clause')
         | argument `strictSubtermOf` old -> True
         | argument == old -> decreases arguments' clause'
     _ -> False
-  where
-    strictSubtermOf term outer = case outer of
-        ICon _ children -> any (\inner -> term == inner || term `strictSubtermOf` inner) children
-        _ -> False
+
+-- | Whether an index term is inside another, through constructors.
+strictSubtermOf :: Index -> Index -> Bool
+strictSubtermOf term outer = case outer of
+    ICon _ children -> any (\inner -> term == inner || term `strictSubtermOf` inner) children
+    _ -> False
 
 {- | The uses of a rule that conclude the equality of the two sides: the
 direction and the bindings. One side of the conclusion matches its side of
@@ -933,21 +965,43 @@ goalAutomaton limits problem root = rounds 0 Map.empty [root]
         | (name, typ) <- Map.toList (problemScope problem)
         , normalType equations typ == state
         ]
-            <> [ transition (Use source (componentName component) (applied component substitution) Forward) children
-               | (source, component, allowed) <- applicable
+            <> [ transition (Use Lemma (componentName component) (applied component substitution) Forward) children
+               | component <- usableComponents problem
+               , isNothing (equalitySides (componentResult component))
                , substitution <- applications component state
-               , allowed substitution
                , Just children <- [traverse (childState component substitution) [typ | Argument typ <- componentParameters component]]
                ]
-    applicable =
-        [ (Lemma, component, const True)
-        | component <- problemComponents problem
-        , isNothing (equalitySides (componentResult component))
-        ]
-            <> [ (InductionHypothesis, component, inductionDecreases component clause)
+            <> [ transition (Use InductionHypothesis (componentName component) choice Forward) children
                | Just (Induction component clause) <- [problemInduction problem]
                , isNothing (equalitySides (componentResult component))
+               , substitution <- applications component state
+               , choice <- inductionChoices component substitution clause
+               , decreases (map known choice) clause
+               , Just children <-
+                    [ traverse
+                        (childState component substitution)
+                        [typ | (Argument typ, Child) <- zip (componentParameters component) choice]
+                    ]
                ]
+    -- An ordinary argument of the induction hypothesis is a child, or a
+    -- variable of the scope that is the clause's argument or inside it. See
+    -- Note [The induction hypothesis].
+    inductionChoices component substitution clause =
+        sequence
+            [ case parameter of
+                Foreach name _ -> [Given (Map.findWithDefault (IVar name) name (substitutionIndices substitution))]
+                Argument typ ->
+                    Child
+                        : [ Given (IVar name)
+                          | (name, scoped) <- Map.toList (problemScope problem)
+                          , IVar name == old || IVar name `strictSubtermOf` old
+                          , normalType equations scoped == normalType equations (substituteType substitution typ)
+                          ]
+            | (parameter, old) <- zip (componentParameters component) (clause <> repeat (IVar ""))
+            ]
+    known argument = case argument of
+        Given index -> Just index
+        Child -> Nothing
     binders component = Set.fromList ([name | Foreach name _ <- componentParameters component] <> componentTypeVariables component)
     applications component state =
         [ substitution
@@ -1174,24 +1228,45 @@ is a candidate only when each branch has a candidate, and it uses the first
 candidate of each branch. Splits go one level deep.
 -}
 
-{- | The candidates of a hole that split on a variable, one for each variable
-that blocks a call of the goal, in the order of the variables in the goal.
-See Note [Case splits].
+{- | The candidates of a hole that split on a variable, in the order of the
+variables, with splits in the branches two levels deep. See Note [Case
+splits].
 -}
 splits :: Limits -> Problem -> [Text]
-splits limits problem =
-    [ "case " <> variable <> " of { " <> Text.intercalate "; " branches <> " }"
-    | variable <- blocking
-    , Just typ <- [Map.lookup variable (problemScope problem)]
-    , Just constructors <- [datatypeOf typ >>= (`Map.lookup` problemDatatypes problem)]
-    , Just branches <- [traverse (branch variable typ) constructors]
-    ]
+splits limits = splitsWithin limits (2 :: Int)
+
+-- | The splits of a problem, with splits in the branches to a depth.
+splitsWithin :: Limits -> Int -> Problem -> [Text]
+splitsWithin limits depth problem
+    | depth <= 0 = []
+    | otherwise =
+        [ "case " <> variable <> " of { " <> Text.intercalate "; " branches <> " }"
+        | variable <- splitVariables problem
+        , Just typ <- [Map.lookup variable (problemScope problem)]
+        , Just constructors <- [datatypeName typ >>= (`Map.lookup` problemDatatypes problem)]
+        , let possible = mapMaybe (splitBranch problem variable typ) constructors
+        , not (null possible)
+        , Just branches <- [traverse solve possible]
+        ]
+  where
+    solve (value, problem') = do
+        body <- listToMaybe (candidates limits problem') <|> listToMaybe (splitsWithin limits (depth - 1) problem')
+        pure (renderIndex value <> " -> " <> (if "case " `Text.isPrefixOf` body then "(" <> body <> ")" else body))
+
+{- | The variables that a split can match on, in this order: a variable that
+blocks a stuck call of the goal (an argument where an equation of the
+function has a constructor pattern), a variable at a place of the goal where
+a constructor of the goal's type has a constructor in its result, and a
+variable of the scope whose type has constructors among the components (a
+value of a relation, as the evidence @p :: LE m n@).
+-}
+splitVariables :: Problem -> [Name]
+splitVariables problem = nubOrd (blocking <> constructed <> evidence)
   where
     equations = problemEquations problem
+    scope = problemScope problem
     goal = normalType equations (problemGoal problem)
-    blocking = nubOrd [variable | index <- typeIndices goal, variable <- blockers index]
-    -- The variables at the places where an equation of a stuck call has a
-    -- constructor pattern.
+    blocking = [variable | index <- typeIndices goal, variable <- blockers index]
     blockers index = case index of
         IVar _ -> []
         ICon _ arguments -> concatMap blockers arguments
@@ -1199,44 +1274,181 @@ splits limits problem =
             [ variable
             | Equation patterns _ <- Map.findWithDefault [] function equations
             , (PCon _ _, IVar variable) <- zip patterns arguments
-            , variable `Map.member` problemScope problem
+            , variable `Map.member` scope
             ]
                 <> concatMap blockers arguments
-    datatypeOf typ = case typ of
-        TCon name _ -> Just name
-        _ -> Nothing
-    branch variable typ constructor = do
-        Scheme variables argumentTypes result <- Map.lookup constructor (problemSchemes problem)
-        instantiation <- matchType (Set.fromList variables) emptySubstitution result typ
-        let fieldTypes = map (substituteType instantiation) argumentTypes
-            fields = freshFields variable typ fieldTypes
-            value = ICon constructor (map IVar fields)
-            replace = substituteIndex (Map.singleton variable value)
-            replaceType = substituteType (Substitution (Map.singleton variable value) Map.empty)
-            problem' =
-                problem
-                    { problemScope = Map.fromList (zip fields fieldTypes) <> Map.delete variable (problemScope problem)
-                    , problemHypotheses = [(name, replaceType hypothesis) | (name, hypothesis) <- problemHypotheses problem]
-                    , problemInduction =
-                        (\induction -> induction{inductionArguments = map replace (inductionArguments induction)})
-                            <$> problemInduction problem
-                    , problemGoal = replaceType (problemGoal problem)
-                    }
-        body <- listToMaybe (candidates limits problem')
-        pure (renderIndex value <> " -> " <> (if "case " `Text.isPrefixOf` body then "(" <> body <> ")" else body))
-    -- A field of the type of the variable gets the variable's name with a
-    -- prime, as n' of Succ n'. The element of a list xs gets x. Each name is
-    -- fresh in the scope.
-    freshFields variable typ fieldTypes = go (Map.keysSet (problemScope problem)) (zip [1 :: Int ..] fieldTypes)
-      where
-        go _ [] = []
-        go taken ((position, fieldType) : rest) =
-            let base
-                    | fieldType == typ = variable <> "'"
-                    | Text.length variable > 1 && Text.last variable == 's' = Text.init variable
-                    | otherwise = variable <> Text.pack (show position)
-                name = until (`Set.notMember` taken) (<> "'") base
-             in name : go (Set.insert name taken) rest
+    constructed = case goal of
+        TCon name arguments
+            | Just constructors <- Map.lookup name (problemDatatypes problem) ->
+                [ variable
+                | constructor <- constructors
+                , Just (_, _, TCon _ results) <- [constructorSignature problem constructor]
+                , (TIndex (ICon _ _), TIndex (IVar variable)) <- zip results arguments
+                , variable `Map.member` scope
+                ]
+        _ -> []
+    evidence =
+        [ variable
+        | (variable, typ) <- Map.toList scope
+        , Just name <- [datatypeName typ]
+        , Just constructors <- [Map.lookup name (problemDatatypes problem)]
+        , any (`elem` map componentName (problemComponents problem)) constructors
+        ]
+
+-- | The name of the type constructor of a type.
+datatypeName :: Type -> Maybe Name
+datatypeName typ = case typ of
+    TCon name _ -> Just name
+    _ -> Nothing
+
+{- | The type variables, the field types, and the result type of a
+constructor: from its scheme, as for an index term, or from its component, as
+for a constructor of a relation. A dependent field binds its name in the
+later fields.
+-}
+constructorSignature :: Problem -> Name -> Maybe ([Name], [(Maybe Name, Type)], Type)
+constructorSignature problem constructor = case Map.lookup constructor (problemSchemes problem) of
+    Just (Scheme variables arguments result) -> Just (variables, [(Nothing, argument) | argument <- arguments], result)
+    Nothing -> case [component | component <- problemComponents problem, componentName component == constructor] of
+        component : _ ->
+            Just
+                ( componentTypeVariables component <> [name | Foreach name _ <- componentParameters component]
+                , [(parameterName parameter, parameterType parameter) | parameter <- componentParameters component]
+                , componentResult component
+                )
+        [] -> Nothing
+
+{- | The branch of a split for a constructor: the pattern, and the problem of
+the branch. The constructor's result unifies with the type of the variable,
+with the constructor's variables and the index variables of the scope
+flexible; a clash makes the branch impossible, and Nothing. The unifier and
+the pattern then replace their variables in the goal, the scope, the
+hypotheses, and the clause arguments of the induction hypothesis. See Note
+[Case splits].
+-}
+splitBranch :: Problem -> Name -> Type -> Name -> Maybe (Index, Problem)
+splitBranch problem variable typ constructor = do
+    (variables, fields, result) <- constructorSignature problem constructor
+    let scope = problemScope problem
+        types = problemGoal problem : Map.elems scope <> map snd (problemHypotheses problem)
+        indexNames = Set.unions (map typeIndexVariables types)
+        taken = Map.keysSet scope <> Set.unions (map typeVariablesOf types) <> indexNames
+        renaming = Map.fromList (zip variables (freshNames taken variables))
+        renamed =
+            substituteType (Substitution (IVar <$> renaming) (TVar <$> renaming))
+        -- The index variables of the types can take a refinement, as a
+        -- match on a GADT constructor refines them.
+        refinable =
+            Set.fromList (Map.elems renaming)
+                <> indexNames
+                <> Set.fromList [name | (name, scoped) <- Map.toList scope, Just datatype <- [datatypeName scoped], isIndexType datatype]
+    unifier <- unifyLoosely refinable emptySubstitution (renamed result) typ
+    let fieldNames = freshFields (Set.insert variable taken <> Set.fromList (Map.elems renaming)) variable typ (map snd fields)
+        dependent =
+            Map.fromList [(Map.findWithDefault name name renaming, IVar field) | ((Just name, _), field) <- zip fields fieldNames]
+        value = ICon constructor (map IVar fieldNames)
+        refinement =
+            unifier
+                { substitutionIndices =
+                    Map.insert variable value (Map.map (substituteIndex dependent) (substitutionIndices unifier)) <> dependent
+                }
+        refine = resolveType refinement
+        fieldTypes = [refine (renamed fieldType) | (_, fieldType) <- fields]
+    pure
+        ( value
+        , problem
+            { problemScope = Map.fromList (zip fieldNames fieldTypes) <> Map.map refine (Map.delete variable scope)
+            , problemHypotheses = [(name, refine hypothesis) | (name, hypothesis) <- problemHypotheses problem]
+            , problemInduction =
+                (\induction -> induction{inductionArguments = map (resolveIndex refinement) (inductionArguments induction)})
+                    <$> problemInduction problem
+            , problemGoal = refine (problemGoal problem)
+            }
+        )
+  where
+    isIndexType datatype = any (`Map.member` problemSchemes problem) (Map.findWithDefault [] datatype (problemDatatypes problem))
+
+{- | Fresh names for the fields of a constructor. A field with the type
+constructor of the variable's type gets the variable's name with a prime, as
+n' of Succ n'. The
+element of a list xs gets x. Another field gets the variable's name with
+its position. Each name is fresh.
+-}
+freshFields :: Set Name -> Name -> Type -> [Type] -> [Name]
+freshFields taken0 variable typ fieldTypes = go taken0 (zip [1 :: Int ..] fieldTypes)
+  where
+    go _ [] = []
+    go taken ((position, fieldType) : rest) =
+        let base
+                | isJust (datatypeName typ) && datatypeName fieldType == datatypeName typ = variable <> "'"
+                | Text.length variable > 1 && Text.last variable == 's' = Text.init variable
+                | otherwise = variable <> Text.pack (show position)
+            name = until (`Set.notMember` taken) (<> "'") base
+         in name : go (Set.insert name taken) rest
+
+-- | Names that are not taken, from the given names, with primes.
+freshNames :: Set Name -> [Name] -> [Name]
+freshNames taken0 = go taken0
+  where
+    go _ [] = []
+    go taken (name : rest) =
+        let fresh = until (`Set.notMember` taken) (<> "'") name
+         in fresh : go (Set.insert fresh taken) rest
+
+{- | Unify two types, with the variables of the set flexible on both sides.
+Two different constructors or type constructors clash. A call that is not
+equal to the other side unifies without a binding, because its normal form
+can be anything: the branch stays possible, and GHC decides.
+-}
+unifyLoosely :: Set Name -> Substitution -> Type -> Type -> Maybe Substitution
+unifyLoosely flexible substitution left right = case (resolveType substitution left, resolveType substitution right) of
+    (TVar a, TVar b) | a == b -> Just substitution
+    (TVar a, other) | a `Set.member` flexible -> Just substitution{substitutionTypes = Map.insert a other (substitutionTypes substitution)}
+    (other, TVar a) | a `Set.member` flexible -> Just substitution{substitutionTypes = Map.insert a other (substitutionTypes substitution)}
+    (TCon c arguments, TCon c' arguments')
+        | c == c' && length arguments == length arguments' ->
+            foldM
+                (\current (argument, argument') -> unifyLoosely flexible current argument argument')
+                substitution
+                (zip arguments arguments')
+        | otherwise -> Nothing
+    (TIndex index, TIndex index') -> unifyIndexLoosely flexible substitution index index'
+    (TVar _, _) -> Just substitution
+    (_, TVar _) -> Just substitution
+    _ -> Nothing
+
+-- | Unify two index terms, as 'unifyLoosely' does.
+unifyIndexLoosely :: Set Name -> Substitution -> Index -> Index -> Maybe Substitution
+unifyIndexLoosely flexible substitution left right = case (resolveIndex substitution left, resolveIndex substitution right) of
+    (IVar a, IVar b) | a == b -> Just substitution
+    (IVar a, other) | a `Set.member` flexible -> bind a other
+    (other, IVar a) | a `Set.member` flexible -> bind a other
+    (ICon c arguments, ICon c' arguments')
+        | c == c' && length arguments == length arguments' ->
+            foldM
+                (\current (argument, argument') -> unifyIndexLoosely flexible current argument argument')
+                substitution
+                (zip arguments arguments')
+        | otherwise -> Nothing
+    (l, r)
+        | l == r -> Just substitution
+        | otherwise -> Just substitution
+  where
+    bind a other
+        | a `Set.member` indexVariables other = Nothing
+        | otherwise = Just substitution{substitutionIndices = Map.insert a other (substitutionIndices substitution)}
+
+-- | An index term with each bound variable replaced, until no bound one is left.
+resolveIndex :: Substitution -> Index -> Index
+resolveIndex substitution index =
+    let replaced = substituteIndex (substitutionIndices substitution) index
+     in if replaced == index then index else resolveIndex substitution replaced
+
+-- | A type with each bound variable replaced, until no bound one is left.
+resolveType :: Substitution -> Type -> Type
+resolveType substitution typ =
+    let replaced = substituteType substitution typ
+     in if replaced == typ then typ else resolveType substitution replaced
 
 -- | The index terms of a type.
 typeIndices :: Type -> [Index]
