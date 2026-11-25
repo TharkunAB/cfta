@@ -21,8 +21,13 @@ stepCase m n ih = _
 plusZeroR :: foreach (m :: Nat) -> plus m 'Zero :~: m
 plusZeroR m = _
 
--- A clause of a proof by induction: the induction hypothesis is plusZeroR' m,
--- and the other definitions with this type prove it too.
+-- A proof by cases: no definition has this type, so the search splits on m.
+minSizeZero :: foreach (m :: Nat) -> minSize m 'Zero :~: 'Zero
+minSizeZero m = _
+
+-- A clause of a proof by induction: the induction hypothesis plusZeroR' m
+-- proves it, and the other definitions with this type prove it too and
+-- come first.
 plusZeroR' :: foreach (m :: Nat) -> plus m 'Zero :~: m
 plusZeroR' Zero = Refl
 plusZeroR' (Succ m) = _

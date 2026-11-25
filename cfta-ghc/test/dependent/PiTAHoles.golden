@@ -1,14 +1,17 @@
 Found hole: _ :: size (zip xs1 ys) :~: minSize (size xs1) (size ys)
         lengthZip xs ys
 
-Found hole: _ :: Succ (plus m5 n5) :~: plus n5 (Succ m5)
+Found hole: _ :: Succ (plus m6 n5) :~: plus n5 (Succ m6)
         case ih of Refl -> case plusSucc n m of Refl -> Refl
         trans (cong @'Succ ih) (sym (plusSucc n m))
 
-Found hole: _ :: plus m4 Zero :~: m4
+Found hole: _ :: plus m5 Zero :~: m5
         plusZeroR' m
         plusZeroL m
         plusZeroLoop m
+
+Found hole: _ :: minSize m4 Zero :~: Zero
+        case m of { Zero -> Refl; Succ m' -> Refl }
 
 Found hole: _ :: Succ (plus m2 Zero) :~: Succ m2
         plusZeroL (Succ m)
@@ -30,7 +33,7 @@ Found hole: _ :: plus m3 Zero :~: m3
         plusZeroR' m
         plusZeroL m :: plus m3 Zero :~: m3
 
-Found hole: _ :: Succ m6 :~: Succ n6
+Found hole: _ :: Succ m7 :~: Succ n6
         case leAntisym p q of Refl -> Refl
         cong @'Succ (leAntisym p q)
         congSucc (leAntisym p q)
