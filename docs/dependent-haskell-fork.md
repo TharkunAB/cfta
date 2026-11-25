@@ -25,8 +25,9 @@ versions of a package that head.hackage also has (for example
 
 ## Status on 2026-11-25
 
-With four local patches, on compiler `7fd0ca5ce2` (promoted on 2026-11-25),
-every package builds (`cabal build all`), and the tests of `cfta-ghc` pass.
+With four local patches, on compiler `85e78c2779` (Wave 12, promoted on
+2026-11-25), every package builds (`cabal build all`), and the tests of
+`cfta-ghc` pass.
 A promotion of `_build/current` keeps the compiler's version and the
 `-inplace` unit ids of its packages, so cabal does not see that the
 interfaces of the boot packages changed. After a promotion, move the store
