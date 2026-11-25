@@ -1596,7 +1596,7 @@ splitsWithin limits depth problem
     | depth <= 0 = []
     | otherwise =
         [ "case " <> scrutinee <> " of { " <> Text.intercalate "; " branches <> " }"
-        | (scrutinee, possible) <- variableSplits <> callSplits <> reflSplits
+        | (scrutinee, possible) <- variableSplits <> callSplits <> reflSplits <> hypothesisSplits
         , not (null possible)
         , branches <- combinations (map alternatives possible)
         ]
@@ -1629,6 +1629,14 @@ splitsWithin limits depth problem
                , Just refined <- [matchOnRefl problem left right (problemGoal problem)]
                , problemScope refined /= problemScope problem
                ]
+    -- A hypothesis of an equality whose sides unify has the one branch Refl
+    -- too, without the hypothesis.
+    hypothesisSplits =
+        [ (name, [(ICon "Refl" [], refined{problemHypotheses = filter ((/= name) . fst) (problemHypotheses refined)})])
+        | (name, typ) <- problemHypotheses problem
+        , Just (left, right) <- [equalitySides typ]
+        , Just refined <- [matchOnRefl problem left right (problemGoal problem)]
+        ]
     result = until (`Map.notMember` problemScope problem) (<> "'") "r"
     alternatives (value, problem') =
         [ renderIndex value <> " -> " <> (if "case " `Text.isPrefixOf` body then "(" <> body <> ")" else body)
@@ -1669,6 +1677,11 @@ fits: normalParSteps nm ps needs nm :: Normal m' after normalPar nm p ::
 m :~: m', and the split is
 
     case normalPar nm p of { Refl -> normalParSteps nm ps }
+
+A hypothesis of an equality whose sides unify gives the same split, as eq
+:: 'Join a1 b1 :~: 'Join a b in subInvJoinR1 (Join a _) eq lt1 m = _:
+
+    case eq of { Refl -> mapFactorL (subInv a lt1 m) }
 -}
 
 {- | The calls of the induction hypothesis with a variable of the scope for
@@ -1873,11 +1886,16 @@ body is then the same problem.
 
 {- | The problem of the body of a match on Refl: the unifier of the two
 sides refines the problem, and the goal is the result. Nothing when the sides
-clash or the unifier binds nothing. See Note [Matches on Refl].
+clash or the unifier binds nothing. The unifier binds the other variables
+first, so that a variable of the scope keeps its name where it can: a
+candidate can write only the variables of the scope. See Note [Matches on
+Refl].
 -}
 matchOnRefl :: Problem -> Index -> Index -> Type -> Maybe Problem
 matchOnRefl problem left right result = do
-    unifier <- unifyIndexLoosely (indexVariables left <> indexVariables right) emptySubstitution left right
+    let variables = indexVariables left <> indexVariables right
+    first <- unifyIndexLoosely (variables `Set.difference` Map.keysSet (problemScope problem)) emptySubstitution left right
+    unifier <- unifyIndexLoosely variables first left right
     if Map.null (substitutionIndices unifier)
         then Nothing
         else Just (refineProblem unifier problem{problemGoal = result})
