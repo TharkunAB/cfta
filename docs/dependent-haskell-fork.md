@@ -25,12 +25,21 @@ versions of a package that head.hackage also has (for example
 
 ## Status on 2026-11-25
 
-With four local patches, on compiler `844f309834`, the libraries `cfta`,
-`cfta-serialization`, `cfta-generator` (with its executables), `cfta-store`,
-`decision-model`, and `specftacular` build. `cfta-ghc` does not: it uses
-the GHC API of 9.14 (`GHC.Builtin.Types`, `UserTypeCtxt`, and the fields of
-`ForAllTy` and `FunTy`), and its port waits for the fork's fixes to typed
-holes (Wave 6B). `specftacular-ghc` needs `cfta-ghc`.
+With four local patches, on compiler `ce90ccbe2e`, every package builds
+(`cabal build all`), and the tests of `cfta-ghc` pass. The parts of the GHC
+API that differ between GHC 9.14 and GHC 10.1 are in
+`Data.CFTA.GHC.Internal.Compat` of `cfta-ghc`, behind `MIN_VERSION_ghc`, so
+that the packages also build with GHC 9.14. The tests of `cfta-ghc` need the
+fork's library directory:
+
+```sh
+GHC_LIBDIR=$(~/Code/ghc/_build/current/source/_build/stage1/bin/ghc --print-libdir) \
+    cabal test cfta-ghc --project-file=cabal.project.dependent-haskell
+```
+
+The plugin `Data.CFTA.GHC.Dependent` of `cfta-ghc` (proof search for typed
+holes, see [Dependent tree automata](dependent-tree-automata.md#the-ghc-host))
+builds with the fork only.
 
 | Package | Problem | Kind |
 | --- | --- | --- |
@@ -58,6 +67,10 @@ gets `decomposeType (ForallMatchT _ ty) = decomposeType ty` before the case
 of `ForallT`.
 
 ## Checking candidates on the fork
+
+`cfta-ghc/test/dependent/check.sh` runs the plugin on the holes of
+`PiTAHoles.hs`, compares the fits with a golden file, and typechecks the
+module with the first fits in place of the holes.
 
 `cfta-generator/examples/dependent-haskell/` has the first candidates of
 `cfta-proof-search` as the bodies of their definitions, and `check.sh`

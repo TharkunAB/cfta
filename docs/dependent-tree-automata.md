@@ -4,18 +4,19 @@ Status: 2026-11-25. `Data.CFTA.Gen.Synthesis.Dependent` has the core of
 index terms and normal forms, the search for equality goals and for goals
 of relations and vectors (`search`, `candidates`), and case splits for whole
 proofs by induction, also on evidence (`splits`). The example
-`cfta-proof-search` runs it on holes from HaskLib and PLFH. Transport at
-goals that are not equalities, indices that only an argument fixes, and the
-GHC host are not implemented.
+`cfta-proof-search` runs it on holes from HaskLib and PLFH. The plugin
+`Data.CFTA.GHC.Dependent` of `cfta-ghc` gives its candidates as fits for the
+typed holes of the fork (see [The GHC host](#the-ghc-host)). Indices that
+only an argument fixes are not implemented, and the plugin does not yet
+check its candidates in GHC.
 The working name is Π tree automata, PiTA for short (see
 [Decisions](#decisions)).
 
 This page designs a tree automaton for proof search and program synthesis
 with dependent types. The target is a typed-hole plugin for the Dependent
 Haskell fork of GHC (`~/Code/ghc`, branch `dependent-haskell`), on the model
-of [`cfta-ghc`](../cfta-ghc/README.md). The compiler side waits for the
-fork's fixes to typed holes with dependent types. The core of the design does
-not depend on GHC.
+of [`cfta-ghc`](../cfta-ghc/README.md). The core of the design does not
+depend on GHC.
 
 ## The problem
 
@@ -330,38 +331,58 @@ m (plus n p)) q` it finds two uses of `plusAssoc`, where PLFH uses three.
 
 ## The GHC host
 
-This section is a design. The host waits for the fork's fixes to typed holes
-(Wave 6B), and its API calls are not yet checked.
+The plugin `Data.CFTA.GHC.Dependent` in `cfta-ghc` is the host. It builds
+only with the fork (GHC 10.1), and it works on `_build/current`:
 
-A hole-fit plugin in `cfta-ghc` takes GHC's `TypedHole`, builds a `Problem`,
-runs `candidates` and `splits`, checks each candidate in `TcM`, and adds the
-ones that GHC accepts after GHC's own fits.
+```haskell
+{-# OPTIONS_GHC -fplugin=Data.CFTA.GHC.Dependent #-}
+```
+
+For each hole, the plugin translates the hole to a `Problem`, runs
+`candidates`, and runs `splits` when `candidates` finds nothing. It gives
+the texts as fits before GHC's own fits. A hole that does not translate gets
+GHC's fits only.
 
 | Part of the problem | From GHC |
 | --- | --- |
-| goal | the hole's type, zonked: a type constructor application is `TCon`, a promoted constructor `ICon`, a source-table family `T:f` applied to arguments `ICall f`, `TermVarTy x` the variable `x`, `TermAppTy f x` a call of `f` |
-| equations | the branches of each `T:f` family that the goal and the components name, from its `CoAxiom`: a promoted constructor in a left side is a constructor pattern, a variable a variable pattern |
-| schemes | the types of the data constructors and of the source-table functions |
-| datatypes | the data constructors of each type constructor that the problem names |
-| scope | the local term variables of the hole, with their types |
-| components | the candidates of the hole whose result type is an equality, or has the head of the goal's type: lemmas, constructors of relations, and functions; a `foreach` binder is a dependent parameter, and an invisible variable an implicit one. A definition of the same module that depends on the definition that holds the hole is not a component: a candidate that uses it type-checks and loops |
-| induction | the definition that holds the hole and the clause's argument for each parameter, from the patterns of the clause in the renamed source, found by the hole's span. The givens of the hole's implications do not name the pattern of an ordinary argument, as the `SleS p` of `leTrans (SleS p) (SleS q) = _` |
+| goal | the hole's type, zonked: a type constructor application is `TCon`, a promoted constructor `ICon`, a source-table family `T:f` applied to arguments `ICall f`, and `TermVarTy x` the variable `x`. Invisible arguments (the kind of `:~:`) do not translate |
+| names | GHC tidies the hole's type before the plugin sees it, so that the `m` of a clause can be `m1` in the hole's type. Tidying keeps the uniques, and the plugin names each variable of the goal by the local variable with the same unique |
+| equations | the branches of the axioms of the closed families that the problem reaches: a promoted constructor in a left side is a constructor pattern, a variable a variable pattern. A family with a branch that does not translate has no equations |
+| schemes | the kinds of the families, and the types of the promoted constructors |
+| datatypes | the data constructors of each data type that the problem reaches |
+| scope and hypotheses | the local variables of the hole (`ctl_bndrs` of the hole's location): a variable of an equality type is a hypothesis, and another variable is in the scope |
+| components | GHC's candidates of the hole whose types translate and whose results are an equality or have the type constructor of the goal. Not components: the local variables, the definition that holds the hole, and equalities between two variables (`Refl`, `sym`, `trans`), because the search has these steps itself |
+| induction | the definition that holds the hole and the patterns of its clause. GHC 10.1 keeps the renamed `Match` of the clause in the error context of the hole's location (`MatchInCtxt`), so the plugin needs no source lookup |
 
-Each candidate text is parsed as an expression, renamed in the hole's local
-environment, and checked against the hole's type under its implications, as
-`tcCheckHoleFit` checks an identifier. A derivation has several texts: the
-case chain, the term form, and both with type applications for the type
-variables of each use (entry 5 of `pita-notes.md`). The host tries them in
-this order and keeps the first that GHC accepts. A split keeps a branch's
-first accepted candidate. The names `Refl`, `sym`, `trans`, and `cong` must
-be in scope for a form that uses them.
+The plugin is in an `OPTIONS_GHC` pragma of the module with the holes, and
+the module typechecks only (`-fno-code`). With a plugin, the fork turns off
+the source tables of the modules that it compiles, and code generation
+rejects the plugin (entry 6 of `pita-notes.md`). So the dependencies must
+compile without the plugin, and the module with the holes cannot define the
+functions of its proofs.
 
-The core gives text today. For the host it must give structure instead,
-and the host renders at the edge: the forms of one derivation as
-alternatives, the alternatives of each branch of a split (the base branch of
-`revAppend` fails on its first form), and the instantiation of the type
-variables of each use, for the type applications. Which dependency data and
-which source patterns a plugin can reach in the fork is not yet checked.
+`cfta-ghc/test/dependent/check.sh` typechecks `PiTAHoles.hs` with the
+plugin. It compares the fits with `PiTAHoles.golden`, and it typechecks the
+module with the first fit of each hole in its place. Each hole of the module
+gets a correct first fit: a lemma of HaskLib (`lengthZip xs ys`), a step
+case with its hypothesis, a proof by induction with a split, a clause with
+the induction hypothesis, a constructor of a relation (`SleS (leRefl n)`),
+and a transport (`case plusZeroR n of Refl -> v`).
+
+Not yet done:
+
+* The plugin does not check the candidates in `TcM`. The search's normal
+  forms decide them, and GHC can reject a candidate that the search accepts
+  (the case chain of PLFH's `foldrPlusSeed`, see Output). The core must then
+  give its forms as alternatives, and the plugin keeps the first form that
+  GHC accepts.
+* A definition of the same module that depends on the definition that holds
+  the hole is a component, and a candidate that uses it typechecks and
+  loops.
+* The term form uses `sym`, `trans`, and `cong` without a check that they
+  are in scope.
+* After the fork's hole fixes reach `_build/current`, GHC's own fits can
+  repeat the plugin's first fit.
 
 ## Plan
 
@@ -376,17 +397,17 @@ Each step is one change that can be reviewed:
    `foreach` argument and proves each branch, with the induction hypothesis
    of the branch.
 4. Partly done. Goals of relations and vectors: component applications,
-   splits on evidence with refined indices, and the induction hypothesis on
-   ordinary arguments. Left: transport at a goal that is not an equality
-   (`case plusZero n of Refl -> v`), an index that only an argument fixes
-   (`vappend (VCons x VNil) ys` at `Vec a ('Succ n)`), and the rule that a
-   program uses each argument once.
-5. The GHC host, after the fork's typed-hole fixes land. The fork's Wave 6B
-   fixes the valid hole fits for dependent goals (`524ac38a48`).
+   transport, splits on evidence with refined indices, and the induction
+   hypothesis on ordinary arguments. Left: an index that only an argument
+   fixes (`vappend (VCons x VNil) ys` at `Vec a ('Succ n)`), and the rule
+   that a program uses each argument once.
+5. Partly done. The GHC host: the plugin `Data.CFTA.GHC.Dependent` (see The
+   GHC host). Left: checking the candidates in `TcM`, with the forms of a
+   derivation as alternatives.
 
 The checker of the example uses the same normal forms as the automaton, so
-it tests only the bookkeeping of the automaton. In step 5 GHC checks the
-candidates and the normal forms.
+it tests only the bookkeeping of the automaton. The plugin's check
+typechecks the first fits with GHC.
 
 ## Decisions
 

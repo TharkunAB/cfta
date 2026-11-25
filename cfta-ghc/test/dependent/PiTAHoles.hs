@@ -1,0 +1,42 @@
+{-# LANGUAGE DataKinds, ExperimentalDependentTypes, GADTs, TypeOperators #-}
+{-# OPTIONS_GHC -fplugin=Data.CFTA.GHC.Dependent #-}
+-- | Holes for the PiTA plugin. check.sh compares the fits with PiTAHoles.golden.
+module PiTAHoles where
+
+import Data.Kind (Type)
+import Data.Type.Equality (sym)
+import HaskLib hiding (plusZero)
+
+-- A lemma of HaskLib proves the goal.
+zipLaw :: forall a b. foreach (xs :: [a]) -> foreach (ys :: [b]) -> size (zip xs ys) :~: minSize (size xs) (size ys)
+zipLaw xs ys = _
+
+-- A step case with the induction hypothesis as an argument, as in PLFH.
+stepCase :: foreach (m :: Nat) -> foreach (n :: Nat) -> plus m n :~: plus n m -> plus ('Succ m) n :~: plus n ('Succ m)
+stepCase m n ih = _
+
+-- A proof by induction: the search splits on m.
+plusZeroR :: foreach (m :: Nat) -> plus m 'Zero :~: m
+plusZeroR m = _
+
+-- A clause of a proof by induction: the induction hypothesis is plusZeroR' m.
+plusZeroR' :: foreach (m :: Nat) -> plus m 'Zero :~: m
+plusZeroR' Zero = Refl
+plusZeroR' (Succ m) = _
+
+data LE :: Nat -> Nat -> Type where
+    ZleN :: LE 'Zero n
+    SleS :: LE m n -> LE ('Succ m) ('Succ n)
+
+-- A constructor and the induction hypothesis.
+leRefl :: foreach (n :: Nat) -> LE n n
+leRefl Zero = ZleN
+leRefl (Succ n) = _
+
+data Vec a (n :: Nat) where
+    VNil :: Vec a 'Zero
+    VCons :: a -> Vec a n -> Vec a ('Succ n)
+
+-- A transport along a lemma of this module.
+vecPlusZero :: foreach (n :: Nat) -> Vec a n -> Vec a (plus n 'Zero)
+vecPlusZero n v = _
