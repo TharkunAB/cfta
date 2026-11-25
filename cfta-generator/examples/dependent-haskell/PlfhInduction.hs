@@ -3,7 +3,7 @@
 -- PLFH. A lemma that a candidate only uses has no proof here.
 module PlfhInduction where
 
-import HaskLib
+import HaskLib hiding (plusAssoc, plusComm)
 import PlfhDefs (pow, times)
 
 plusAssoc :: foreach (m :: Nat) -> foreach (n :: Nat) -> foreach (p :: Nat) -> plus (plus m n) p :~: plus m (plus n p)

@@ -2,7 +2,7 @@
 -- | The first candidates of cfta-proof-search, as the bodies of their clauses.
 module PitaCandidates where
 
-import HaskLib
+import HaskLib hiding (plusAssoc)
 import HaskLib.Nat (plusComm)
 import PitaDefs (revOnto)
 

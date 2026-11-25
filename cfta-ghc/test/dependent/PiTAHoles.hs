@@ -6,7 +6,7 @@ module PiTAHoles where
 import Data.Kind (Type)
 import Data.Void (Void)
 import Data.Type.Equality (sym)
-import HaskLib hiding (plusZero)
+import HaskLib hiding (Vec (..), plusComm, plusZero)
 
 -- A lemma of HaskLib proves the goal.
 zipLaw :: forall a b. foreach (xs :: [a]) -> foreach (ys :: [b]) -> size (zip xs ys) :~: minSize (size xs) (size ys)

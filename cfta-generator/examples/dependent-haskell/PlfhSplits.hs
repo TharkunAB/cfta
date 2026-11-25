@@ -3,7 +3,7 @@
 -- PLFH by a case split. A lemma that a candidate only uses has no proof here.
 module PlfhSplits where
 
-import HaskLib
+import HaskLib hiding (plusAssoc)
 import PlfhDefs (times)
 
 plusAssoc :: foreach (m :: Nat) -> foreach (n :: Nat) -> foreach (p :: Nat) -> plus (plus m n) p :~: plus m (plus n p)

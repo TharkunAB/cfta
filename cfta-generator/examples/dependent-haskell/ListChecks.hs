@@ -8,7 +8,7 @@
 module ListChecks where
 
 import Data.Type.Equality (sym)
-import HaskLib hiding (appendAssoc)
+import HaskLib hiding (appendAssoc, foldr, map, plusAssoc)
 import ListDefs (foldr, map, rev, shunt)
 import Prelude hiding (foldr, map)
 

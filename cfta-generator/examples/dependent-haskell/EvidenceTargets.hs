@@ -3,7 +3,7 @@
 module EvidenceTargets where
 
 import Data.Kind (Type)
-import HaskLib
+import HaskLib hiding (Vec (..))
 
 -- | The order of the naturals, as PLFH's Relations chapter has it.
 data LE :: Nat -> Nat -> Type where
