@@ -47,3 +47,15 @@ because a tarball has no Hackage revisions.
 | `rest-rewrite-0.4.5` | `src/Language/REST/Internal/ListT.hs:26` | `return x = ListT (return [x])` |
 | `strict-0.5.1` | `src/Data/Strict/Tuple.hs:124` | ``(x1 :!: y1) `mappend` (x2 :!: y2) = ...`` |
 | `semialign-1.4` | `src/Data/Zip.hs:38` | `mappend (Zippy x) (Zippy y) = ...` |
+
+## Checking candidates on the fork
+
+`cfta-generator/examples/dependent-haskell/` has the first candidates of
+`cfta-proof-search` as the bodies of their definitions, and `check.sh`
+compiles them with the fork's compiler and HaskLib from the fork's checkout.
+Cabal does not build these modules. Run the script after a wave updates
+`_build/current`:
+
+```sh
+cfta-generator/examples/dependent-haskell/check.sh
+```
