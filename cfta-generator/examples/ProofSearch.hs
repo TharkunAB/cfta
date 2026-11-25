@@ -568,6 +568,61 @@ indexedHoles =
     , transportHole "leSelfPlusZero n = _" [] (le (var "n") (plus (var "n") zero)) "case plusZero n of Refl -> leRefl n"
     ]
 
+-- | Evidence that a position of an environment holds a closure, as in PLFH's BigStep chapter.
+envLookup :: Index -> Index -> Index -> Type
+envLookup e x c = TCon "EnvLookup" [TIndex e, TIndex x, TIndex c]
+
+lookupEnv :: Index -> Index -> Index
+lookupEnv e x = call "lookupEnv" [e, x]
+
+envEquations :: Equations
+envEquations =
+    equations
+        <> Map.fromList
+            [
+                ( "lookupEnv"
+                ,
+                    [ Equation [PCon "ECons" [PVar "c", PWild], PCon "FZ" []] (var "c")
+                    , Equation [PCon "ECons" [PWild, PVar "e"], PCon "FS" [PVar "x"]] (lookupEnv (var "e") (var "x"))
+                    ]
+                )
+            ]
+
+envComponents :: [Component]
+envComponents =
+    [ Component "ELZ" ["c", "e"] [] (envLookup (ICon "ECons" [var "c", var "e"]) (ICon "FZ" []) (var "c"))
+    , Component
+        "ELS"
+        ["e", "x", "c", "other"]
+        [Argument (envLookup (var "e") (var "x") (var "c"))]
+        (envLookup (ICon "ECons" [var "other", var "e"]) (ICon "FS" [var "x"]) (var "c"))
+    ]
+
+lookupEvidence :: Component
+lookupEvidence =
+    Component
+        "lookupEvidence"
+        ["e", "x", "c"]
+        [Argument (envLookup (var "e") (var "x") (var "c"))]
+        (lookupEnv (var "e") (var "x") =~ var "c")
+
+-- | A proof by induction on evidence, with a split on the evidence.
+evidenceHole :: Hole
+evidenceHole =
+    Hole
+        "lookupEvidence pr = _"
+        ( Problem
+            envEquations
+            schemes
+            (datatypes <> Map.fromList [("EnvLookup", ["ELZ", "ELS"])])
+            (Map.fromList [("pr", envLookup (var "e") (var "x") (var "c"))])
+            envComponents
+            []
+            (Just (Induction lookupEvidence [var "pr"]))
+            (lookupEnv (var "e") (var "x") =~ var "c")
+        )
+        (FirstSplit "case pr of { ELZ -> Refl; ELS pr' -> lookupEvidence pr' }")
+
 -- | A hole whose goal needs an equation of its indices, with leRefl and plusZero.
 transportHole :: Text -> [(Name, Type)] -> Type -> Text -> Hole
 transportHole name scope goal expected =
@@ -863,7 +918,7 @@ rightOf problem derivation left = case derivation of
 main :: IO ()
 main = do
     hSetBuffering stdout LineBuffering
-    failures <- fmap concat . mapM run $ holes <> [unprovable] <> plfhHoles <> indexedHoles <> listHoles
+    failures <- fmap concat . mapM run $ holes <> [unprovable] <> plfhHoles <> indexedHoles <> listHoles <> [evidenceHole]
     unless (null failures) $ do
         mapM_ Text.putStrLn failures
         exitFailure
