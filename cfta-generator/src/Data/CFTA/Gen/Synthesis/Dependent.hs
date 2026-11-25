@@ -710,14 +710,27 @@ problemRules problem =
             )
             emptySubstitution
             [(typ, name) | (Argument typ, Fixed (IVar name)) <- zip (componentParameters component) slots]
+    -- The sides of the instantiated rule are in normal form, as the states
+    -- are: with o :: One ('X1 b), the left side toBin (fromBin b) of
+    -- toFromOne becomes the normal form of toBin (fromBin ('X1 b)). A
+    -- dependent parameter that the fixed arguments bind is fixed too.
     instantiateFixed fixed rule =
         rule
-            { ruleBinders = ruleBinders rule `Set.difference` Map.keysSet (substitutionIndices fixed)
-            , ruleLeft = substituteIndex (substitutionIndices fixed) (ruleLeft rule)
-            , ruleRight = substituteIndex (substitutionIndices fixed) (ruleRight rule)
+            { ruleBinders = ruleBinders rule `Set.difference` bound
+            , ruleArguments = filter (`Set.notMember` bound) (ruleArguments rule)
+            , ruleShape =
+                [ case slot of
+                    Dependent name | Just value <- Map.lookup name (substitutionIndices fixed) -> Fixed value
+                    _ -> slot
+                | slot <- ruleShape rule
+                ]
+            , ruleLeft = normalForm equations (substituteIndex (substitutionIndices fixed) (ruleLeft rule))
+            , ruleRight = normalForm equations (substituteIndex (substitutionIndices fixed) (ruleRight rule))
             , ruleProofs = map (substituteType fixed) (ruleProofs rule)
-            , ruleTypes = [(name, substituteType fixed typ) | (name, typ) <- ruleTypes rule]
+            , ruleTypes = [(name, substituteType fixed typ) | (name, typ) <- ruleTypes rule, name `Set.notMember` bound]
             }
+      where
+        bound = Map.keysSet (substitutionIndices fixed)
     slotChoices (parameter, old) = case parameter of
         Foreach name _ -> [Dependent name]
         Argument _ ->
