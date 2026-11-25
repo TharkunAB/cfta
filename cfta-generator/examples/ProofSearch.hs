@@ -921,6 +921,9 @@ term from 'rightOf'. A Cong checks the arguments at its positions.
 proves :: Problem -> Derivation -> (Index, Index) -> Bool
 proves problem derivation (left, right) = case derivation of
     Node Refl [] -> left == right
+    -- The search decides that the type has no value; the check knows the
+    -- variable only.
+    Node (Eliminate name) [] -> name `Map.member` problemScope problem || name `elem` map fst (problemHypotheses problem)
     Node Trans [first, second] -> case rightOf problem first left of
         Just middle -> proves problem first (left, middle) && proves problem second (middle, right)
         Nothing -> False
@@ -1072,6 +1075,7 @@ absurdHoles =
     , outside "fromAbsurd eq = _" [] [] [("eq", zeroSucc)] void (First "case eq of {}")
     , indexedHole "succNotLeZero = _" [] Nothing (le (suc (var "m")) zero `functionOf` void) (First "\\case {}")
     , indexedHole "zeroLeAny = _" [] Nothing (le zero (var "m") `functionOf` void) Nothing'
+    , indexedHole "succLeZero p = _" [("p", le (suc (var "m")) zero)] Nothing (zero =~ suc zero) (First "case p of {}")
     ]
   where
     zeroSucc = zero =~ suc (var "n")

@@ -556,6 +556,8 @@ transition Refl. Another state has these transitions:
   * Rewrite: a use of an equation at a subterm of the left side, forward or
     backward, and a child for the rewritten left side, in normal form, and
     the same right side.
+  * Eliminate: a variable or a hypothesis whose type has no value (see
+    Note [Absurd arguments]).
 
 An equational proof is a chain of such steps from the left side to the right
 side (Birkhoff's completeness of equational logic), so the left side alone
@@ -1048,11 +1050,12 @@ goalAutomaton limits problem root = rounds 0 Map.empty [root]
     equalityTransitions (left, right)
         | left == right = [transition Refl []]
         | otherwise =
-            [ transition (Use (ruleSource rule) (ruleName rule) (arguments rule substitution) direction) proofs
-            | rule <- rules
-            , (direction, substitution) <- usesAt problem rule (left, right)
-            , Just proofs <- [traverse (proofState substitution) (ruleProofs rule)]
-            ]
+            eliminations
+                <> [ transition (Use (ruleSource rule) (ruleName rule) (arguments rule substitution) direction) proofs
+                   | rule <- rules
+                   , (direction, substitution) <- usesAt problem rule (left, right)
+                   , Just proofs <- [traverse (proofState substitution) (ruleProofs rule)]
+                   ]
                 <> [ transition
                         (Rewrite left path (ruleSource rule) (ruleName rule) (arguments rule substitution) direction)
                         (proofs <> [equalityType left' right])
@@ -1073,6 +1076,7 @@ goalAutomaton limits problem root = rounds 0 Map.empty [root]
         ]
             -- See Note [Absurd arguments].
             <> [transition Absurd [] | TCon "->" [argument, _] <- [state], uninhabited problem argument]
+            <> eliminations
             -- See Note [Matches on Refl].
             <> [ transition (Intro body) []
                | TCon "->" [TCon ":~:" [TIndex left, TIndex right], result] <- [state]
@@ -1080,10 +1084,6 @@ goalAutomaton limits problem root = rounds 0 Map.empty [root]
                , limitStates limits >= 100
                , Just problem' <- [matchOnRefl problem left right result]
                , body <- take 2 (derivations limits{limitStates = limitStates limits `div` 4} problem')
-               ]
-            <> [ transition (Eliminate name) []
-               | (name, typ) <- Map.toList (problemScope problem) <> problemHypotheses problem
-               , uninhabited problem typ
                ]
             <> [ transition (Use Lemma (componentName component) (applied component substitution) Forward) children
                | component <- usableComponents problem
@@ -1112,6 +1112,13 @@ goalAutomaton limits problem root = rounds 0 Map.empty [root]
                         [typ | (Argument typ, Child) <- zip (componentParameters component) choice]
                     ]
                ]
+    -- A variable or a hypothesis whose type has no value proves every
+    -- state. See Note [Absurd arguments].
+    eliminations =
+        [ transition (Eliminate name) []
+        | (name, typ) <- Map.toList (problemScope problem) <> problemHypotheses problem
+        , uninhabited problem typ
+        ]
     -- An ordinary argument of the induction hypothesis is a child, or a
     -- variable of the scope that is the clause's argument or inside it. See
     -- Note [The induction hypothesis].
