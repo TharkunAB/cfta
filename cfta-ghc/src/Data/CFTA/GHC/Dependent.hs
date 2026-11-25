@@ -37,7 +37,7 @@ import Data.Containers.ListUtils (nubOrd)
 import Data.Function (on)
 import Data.List (isPrefixOf, nubBy)
 import qualified Data.Map.Strict as Map
-import Data.Maybe (catMaybes, fromMaybe, listToMaybe, mapMaybe)
+import Data.Maybe (catMaybes, fromMaybe, listToMaybe, mapMaybe, maybeToList)
 import qualified Data.Set as Set
 import Data.Text (Text)
 import qualified Data.Text as Text
@@ -85,7 +85,12 @@ import GHC.Driver.Main (hscParseExpr)
 import GHC.Hs (GhcRn, HsConDetails (InfixCon, PrefixCon), HsMatchContext (FunRhs, mc_fun), LPat, Match (..), Pat (..))
 import GHC.Plugins (CommandLineOption, Plugin (..), defaultPlugin, purePlugin)
 import GHC.Rename.Expr (rnLExpr)
-import GHC.Tc.Errors.Hole.FitTypes (HoleFit (RawHoleFit), HoleFitCandidate (..), TypedHole (..))
+import GHC.Tc.Errors.Hole.FitTypes (
+    HoleFit (RawHoleFit, TcHoleFit),
+    HoleFitCandidate (..),
+    TcHoleFit (hfRefLvl),
+    TypedHole (..),
+ )
 import GHC.Tc.Errors.Hole.Plugin (HoleFitPlugin (..), HoleFitPluginR (..))
 import GHC.Tc.Errors.Types (TcRnMessage)
 import GHC.Tc.Gen.Expr (tcCheckMonoExpr)
@@ -135,7 +140,7 @@ import GHC.Types.Error (
  )
 import GHC.Types.Id (Id, idName, idType, setIdName)
 import GHC.Types.Name (Name, NamedThing, getOccName, getOccString, tidyNameOcc)
-import GHC.Types.Name.Reader (extendLocalRdrEnvList, greName)
+import GHC.Types.Name.Reader (extendLocalRdrEnvList, greName, minusLocalRdrEnvList)
 import GHC.Types.Name.Set (
     DefUses,
     NameSet,
@@ -157,6 +162,7 @@ import GHC.Utils.Outputable (
     PprStyle (PprDump),
     SDoc,
     dcolon,
+    defaultUserStyle,
     neverQualify,
     ppr,
     showPprUnsafe,
@@ -193,23 +199,42 @@ readOptions = foldl (\options option -> options >>= set option) (Just (Options 6
         ("try", '=' : text') -> Just options{optionTries = optionTries options <> [Text.pack text']}
         _ -> Nothing
 
-{- | The plugin with some options. GHC gives the candidates of a hole before
-its fits, and the plugin keeps them for the fits.
+{- | The plugin with some options. GHC gives the candidates of a hole once,
+before its fits, and the plugin keeps them, and the proofs once it has them.
+GHC gives the fits of a hole twice: the valid fits, and the refinement fits,
+which GHC computes by default for Dependent Haskell. The proofs go before the
+valid fits only, so a list with a refinement fit stays as it is. A list
+without fits can be either one. A fit of GHC that writes a proof as an
+expression with its type, as @plusZeroR m :: plus m 'Zero :~: m@, goes.
 -}
 holeFits :: Options -> HoleFitPluginR
 holeFits options =
     HoleFitPluginR
-        { hfPluginInit = newTcRef []
+        { hfPluginInit = newTcRef ([], Nothing)
         , hfPluginRun = \reference ->
             HoleFitPlugin
-                { candPlugin = \_ candidates -> candidates <$ writeTcRef reference candidates
-                , fitPlugin = \hole fits -> do
-                    candidates <- readTcRef reference
-                    found <- proofs options candidates hole
-                    pure ([RawHoleFit (text (Text.unpack fit)) | fit <- found] <> fits)
+                { candPlugin = \_ candidates -> candidates <$ writeTcRef reference (candidates, Nothing)
+                , fitPlugin = \hole fits ->
+                    if any refinement fits
+                        then pure fits
+                        else do
+                            (candidates, known) <- readTcRef reference
+                            found <- maybe (proofs options candidates hole) pure known
+                            writeTcRef reference (candidates, Just found)
+                            pure ([RawHoleFit (text (Text.unpack fit)) | fit <- found] <> filter (not . repeats found) fits)
                 }
         , hfPluginStop = const (pure ())
         }
+  where
+    refinement fit = case fit of
+        TcHoleFit found -> hfRefLvl found > 0
+        RawHoleFit _ -> False
+    repeats found fit = case fit of
+        RawHoleFit document ->
+            spaced (fst (Text.breakOn "::" (Text.pack (showSDocUnsafe (withPprStyle defaultUserStyle document)))))
+                `elem` map spaced found
+        TcHoleFit _ -> False
+    spaced = Text.unwords . Text.words
 
 {- | The proofs of a hole: at most the given number, each one that GHC
 accepts (see Note [Checking candidates]). The case splits come only when the
@@ -258,7 +283,12 @@ proofs options candidates hole = case th_hole hole of
                     <+> ppr goal
         forM_ (optionTries options) $ \text' -> do
             reason <-
-                rejection hole [identifier | identifier <- identifiers, Just (nameOf identifier) /= fmap nameOf function] goal text'
+                rejection
+                    hole
+                    function
+                    [identifier | identifier <- identifiers, Just (nameOf identifier) /= fmap nameOf function]
+                    goal
+                    text'
             liftIO . hPutStrLn stderr $ "PiTA: try " <> Text.unpack text' <> ": " <> fromMaybe "accepted" reason
         case problem of
             Nothing -> pure []
@@ -268,13 +298,13 @@ proofs options candidates hole = case th_hole hole of
                 -- signature, and the binder stack has its monomorphic one,
                 -- with another unique.
                 let terms = [identifier | identifier <- identifiers, Just (nameOf identifier) /= fmap nameOf function]
-                 in firstAccepted (optionFits options) (logged terms goal) $
+                 in firstAccepted (optionFits options) (logged function terms goal) $
                         case Dependent.candidates defaultLimits problem' of
                             [] -> Dependent.splits defaultLimits problem'
                             direct -> direct
   where
-    logged identifiers goal text' = do
-        reason <- rejection hole identifiers goal text'
+    logged function identifiers goal text' = do
+        reason <- rejection hole function identifiers goal text'
         case reason of
             Just why | optionDebug options -> liftIO (hPutStrLn stderr ("PiTA: GHC rejects " <> Text.unpack text' <> ": " <> why))
             _ -> pure ()
@@ -326,11 +356,11 @@ implications. A candidate with an error or an unsolved wanted is not a fit.
 -}
 
 {- | Why GHC rejects a text in place of the hole, with the given local
-variables in scope, or 'Nothing' when GHC accepts it. See Note [Checking
-candidates].
+variables in scope and the definition of the hole by its signature, or
+'Nothing' when GHC accepts it. See Note [Checking candidates].
 -}
-rejection :: TypedHole -> [Id] -> Type -> Text -> TcM (Maybe String)
-rejection hole locals goal source = do
+rejection :: TypedHole -> Maybe Name -> [Id] -> Type -> Text -> TcM (Maybe String)
+rejection hole function locals goal source = do
     let givens = concatMap ic_given (th_implics hole)
         -- The term variables of the givens, as the fork's own hole fits have them.
         terms = [variable | given <- givens, variable <- variablesOf (varType given), isId variable, not (isCoVar variable)]
@@ -351,8 +381,13 @@ rejection hole locals goal source = do
                 -- The reader environment of the hole's location names a
                 -- variable of a pattern on a foreach argument by the
                 -- renamer's name, which the typechecker's binder does not
-                -- have. So the names come from the binder stack.
-                names <- getLocalRdrEnv
+                -- have. So the names come from the binder stack. GHC runs
+                -- the plugin in the local environment of the hole, which
+                -- names the definition of the hole by its monomorphic
+                -- binder, so that name goes, and the definition's name
+                -- refers to its signature.
+                ambient <- getLocalRdrEnv
+                let names = minusLocalRdrEnvList ambient (map getOccName (maybeToList function))
                 setCtLocM (hole_loc hole') . setLocalRdrEnv (extendLocalRdrEnvList names (map idName (reverse locals))) $
                     tcExtendIdEnv scope (tcExtendLexicalGivens givens action)
     environment <- getTopEnv

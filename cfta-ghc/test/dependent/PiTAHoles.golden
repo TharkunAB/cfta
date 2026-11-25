@@ -9,6 +9,9 @@ Found hole: _ :: plus m3 Zero :~: m3
         case m of { Zero -> Refl; Succ m' -> (case plusZeroR m' of Refl -> Refl) }
         case m of { Zero -> Refl; Succ m' -> cong @'Succ (plusZeroR m') }
         case m of { Zero -> Refl; Succ m' -> stepCase m' Zero (plusZeroR m') }
+        plusZeroR' m :: plus m3 Zero :~: m3
+        plusZeroL m :: plus m3 Zero :~: m3
+        plusZeroLoop m :: plus m3 Zero :~: m3
 
 Found hole: _ :: Succ (plus m1 Zero) :~: Succ m1
         plusZeroR (Succ m)
@@ -17,6 +20,7 @@ Found hole: _ :: Succ (plus m1 Zero) :~: Succ m1
         case plusZeroR' m of Refl -> Refl
         cong @'Succ (plusZeroR' m)
         stepCase m Zero (plusZeroR m)
+        (Some hole fits suppressed; use -fmax-valid-hole-fits=N or -fno-max-valid-hole-fits)
 
 Found hole: _ :: LE (Succ n3) (Succ n3)
         SleS (leRefl n)
@@ -27,6 +31,7 @@ Found hole: _ :: Vec a (plus n2 Zero)
 Found hole: _ :: plus m2 Zero :~: m2
         plusZeroR m
         plusZeroR' m
+        plusZeroL m :: plus m2 Zero :~: m2
 
 Found hole: _ :: Succ m5 :~: Succ n5
         case leAntisym p q of Refl -> Refl

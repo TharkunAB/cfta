@@ -26,12 +26,12 @@ for module in PiTAHoles PiTANoRefl; do
         "$ghc" -fno-code -fwrite-interface -fdiagnostics-color=never -package cfta-ghc \
         "${paths[@]}" -outputdir "$out" -package ghc-experimental -package ghc-internal -XGHC2024 \
         "$here/$module.hs" > "$out/$module.messages" 2>&1 || true
-    # The type of each hole and its fits, without GHC's other text.
+    # The type of each hole and its valid fits, without GHC's other text.
     awk 'wrapped && /^ *(Where:|•)/ { wrapped = 0; print hole }
          wrapped { sub(/^ */, " "); hole = hole $0; next }
          /Found hole:/ { sub(/^ *• */, ""); hole = $0; if (hole ~ /: *$/) { sub(/ *$/, "", hole); wrapped = 1 } else print; next }
          /Valid hole fits include/ { fits = 1; sub(/^.*Valid hole fits include */, ""); if ($0 != "") print "        " $0; next }
-         fits && /^ *\|/ { fits = 0; print ""; next }
+         fits && /^ *\|/ || fits && /Valid refinement hole fits include/ { fits = 0; print ""; next }
          fits { print }' "$out/$module.messages" > "$out/$module.fits"
     # The module with the first fit of each hole in its place, in the order
     # of the holes, without the plugin. GHC must accept it.
