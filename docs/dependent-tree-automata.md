@@ -238,7 +238,25 @@ or inside it, as `leTrans pmn' pnp'` above. The definition that holds the
 hole is only the induction hypothesis, not an ordinary component. An
 equation lemma from evidence, as `bumpDeterm :: BumpFin c x y1 -> BumpFin c
 x y2 -> y1 :~: y2`, takes a variable of the scope for each ordinary
-parameter that is not an equality, as the induction hypothesis does.
+parameter that is not an equality, as the induction hypothesis does. When
+such an argument fixes a dependent parameter (`o :: One ('X1 b)` fixes the
+`b` of `toFromOne`), the instance of the lemma is in normal form, as the
+states are.
+
+A definition that calls the definition of the hole back is a recursive call
+too, and GHC does not check that such a recursion ends. The host reads the
+body of the other definition and gives the search its calls of the hole's
+definition, each argument as a parameter of the other definition or a field
+of one. A call of the other definition is a candidate when each of these
+calls, with the call's arguments, is lexicographically smaller than the
+clause (the size-change principle for cycles of two definitions):
+
+    toFromOne (X0 b) o = case o of { OneX0 o' -> toFromDoubleOne b o' }
+
+where `toFromDoubleOne b o` calls `toFromOne b o`. The other definition
+must call no third definition of the cycle, and it must call itself only
+with its parameters or their fields at the positions that its calls of the
+hole's definition take.
 
 A type with no value proves every goal, and a function from it proves a
 negation. A type has no value when it is an equality whose sides have
@@ -277,6 +295,15 @@ l1 l2 :: TArr a1 b1 :~: TArr a2 b2`, gives a split with the one branch
 injectivity of `TArr`, and the goal `b1 :~: b2` needs it:
 
     case synthUnique l1 l2 of { Refl -> Refl }
+
+A lemma from evidence whose equality refines a type of the scope gives such
+a split too (`case normalPar nm p of { Refl -> normalParSteps nm ps }`), and
+so does a hypothesis whose sides unify (`case eq of { Refl -> mkArrSubFactor
+a b lt1 lt2 }`). The unifier keeps the names of the variables of the scope,
+which a candidate can write. A variable on one side of an equality in the
+goal, with a constructor on the other side, is a variable to split on, as
+the `b` of `decEqTy TNat b = _` at `Either (Not ('TNat :~: b)) ('TNat :~:
+b)`.
 
 For a proof, each inhabitant of the goal is as good as another. For a
 program of an indexed type the type does not fix the meaning: the second
@@ -410,17 +437,21 @@ that a form that GHC rejects leaves the other one.
 | equations | the branches of the axioms of the closed families that the problem reaches: a promoted constructor in a left side is a constructor pattern, a variable a variable pattern. A family with a branch that does not translate has no equations |
 | schemes | the kinds of the families, and the types of the promoted constructors |
 | datatypes | the data constructors of each data type that the problem reaches |
-| scope and hypotheses | the local variables of the hole (`ctl_bndrs` of the hole's location): a variable of an equality type is a hypothesis, and another variable is in the scope. A variable of a variable pattern on a `foreach` argument is not in the binder stack, and the goal has a copy of it: the plugin finds it by its name. The binder stack can also hold the top-level definitions of the module, with their polymorphic types (seen on `7fd0ca5ce2`). Such a type does not translate, and the definition is a component, from GHC's candidates |
+| scope and hypotheses | the local variables of the hole (`ctl_bndrs` of the hole's location): a variable of an equality type is a hypothesis, and another variable is in the scope. A variable of a variable pattern on a `foreach` argument is not in the binder stack, and the goal has a copy of it: the plugin finds it by its name. The binder stack can also hold the top-level definitions of the module, with their polymorphic types (seen on `7fd0ca5ce2`). Such a type does not translate, and the definition is a component, from GHC's candidates. Another local variable whose type does not translate, as a hypothesis `gf :: foreach (x :: a) -> g (f x) :~: x`, is a component with the hole's names |
 | givens | the equalities of a match on evidence (`m ~ 'Succ m1` for `leAntisym (SleS p) (SleS q) = _`), and of the context of a constructor (`lookupEnv e x ~ 'MkClos m d`, of the class `~`), unified, and substituted in the goal and in the types of the local variables. A call has one value: two givens with equal calls unify their other sides |
-| components | GHC's candidates of the hole whose types translate and whose results are an equality, have the type constructor of the goal, or are a data type with no constructors (`Void`). Not components: the local variables, the definition that holds the hole, the definitions of the module that use it (from the module's definitions and uses, `tcg_dus`), because a fit that uses one loops, and equalities between two variables from equalities only (`Refl`, `sym`, `trans`), because the search has these steps itself |
+| components | GHC's candidates of the hole whose types translate and whose results are an equality, have the type constructor of the goal, or are a data type with no constructors (`Void`). Not components: the local variables, the definition that holds the hole, the definitions of the module that use it (from the module's definitions and uses, `tcg_dus`), because a fit that uses one can loop (such a definition can be a recursive call through its body instead, see above), and equalities between two variables from equalities only (`Refl`, `sym`, `trans`), because the search has these steps itself |
 | induction | the definition that holds the hole and the patterns of its clause. GHC 10.1 keeps the renamed `Match` of the clause in the error context of the hole's location (`MatchInCtxt`), so the plugin needs no source lookup. A wildcard is the variable `_`, as the hole's type names the binder of a wildcard on a `foreach` argument |
 
 The plugin is in an `OPTIONS_GHC` pragma of the module with the holes, and
-the module typechecks only (`-fno-code`). With a plugin, the fork turns off
-the source tables of the modules that it compiles, and code generation
-rejects the plugin (entry 6 of `pita-notes.md`). So the dependencies must
-compile without the plugin, and the module with the holes cannot define the
-functions of its proofs.
+the module typechecks only (`-fno-code`). On `85e78c2779` (Wave 12), a
+plugin no longer changes which modules typecheck (entry 6 of
+`pita-notes.md`), so the module with the holes can also define the
+functions of its proofs. The plugin keeps the renamed source of the module
+(`keepRenamedSource`) for the calls of a cycle. It writes the term form of
+`cong` as the `cong` in scope takes its function: as a type application for
+HaskLib's, and as a visible argument for PLFH's (`forall (f :: a -> b) ->
+...`). It does not try both, because GHC can loop on the wrong one (entry
+11).
 
 `cfta-ghc/test/dependent/check.sh` typechecks the hole modules with the
 plugin. It compares the fits with a golden file for each module, and it
@@ -436,28 +467,40 @@ split on the recursive call of a decision, and a clause with a wildcard. In `PiT
 case chain of the step case of PLFH's `foldrPlusSeed`, and the plugin gives
 its term form.
 
-An evaluation punches a hole into each clause of the proofs of PLFH's Part 1
-(113 clauses, without the Connectives chapter, which defines functions and
-proves things about them in one module: entry 6). On `7fd0ca5ce2`, 104 holes
-get a fit that GHC accepts, and 75 of these fits are the book's own proof.
-The misses are four clauses of the Relations chapter that need a mutual
-recursion (`toFromOne` and `toFromCan` through `toFromDoubleOne`), a
-function argument with `foreach` parameters (`decIn`, two clauses), a
-witness of a Sigma type, hypotheses with a `forall`, and a hole of a
-`foreach` type, where GHC gives no candidates (entry 9).
+An evaluation punches a hole into each clause of the proofs of PLFH, at a
+copy of the book pinned on 2026-11-25: 248 clauses, in 9 chapters of Part 1,
+6 of Part 2, and 2 of Part 3. On `85e78c2779` (Wave 12), GHC reports every
+hole. With the plugin at `d8567764d`, 227 holes get a fit that GHC accepts,
+and 174 of these fits are the book's own proof:
 
-Part 2 of PLFH has 98 clauses in 7 chapters. On `7fd0ca5ce2`, GHC reports
-63 of these holes: BigStep and Substitution define functions and prove
-things about them in one module (entry 6). Before the plugin had any change
-for Part 2, 34 of the 63 holes got a fit. The changes since then come from
-its misses, and now 57 of the 63 holes get a fit, 42 of them the book's own
-proof. The 35 holes of BigStep and Substitution are still a held-out test
-for when GHC reports them. The misses
-are two clauses that need a mutual recursion (`neutralPar` and
-`normalPar`), a clause that needs a match on a lemma to refine the types of
-the scope (`case normalPar nm p of Refl -> normalParSteps nm ps`), two
-clauses of a decision with `Either` (`decEqTy`), and a clause with a `where`
-definition (`swapTyping`).
+| part | holes | fits | the book's proof |
+| --- | --- | --- | --- |
+| 1 | 136 | 132 | 105 |
+| 2 | 98 | 84 | 59 |
+| 3 | 14 | 11 | 10 |
+
+The plugin's changes for PLFH came from the misses of Part 1 and of the
+chapters of Part 2 that GHC reported on `7fd0ca5ce2`. BigStep,
+Substitution, and Part 3 were a held-out test until Wave 12: with the plugin
+at `48dc9fce3`, before the changes since then, BigStep got 10 of 12,
+Substitution 11 of 23, and Part 3 10 of 14. Now they get 12, 11, and 11.
+
+The 21 misses:
+
+* GHC: in four clauses of Substitution (`congRename`, `congSubst`), the
+  fork's rewrite of the clauses into `ret_arg` arguments hides the clause's
+  variable `eq` and its patterns from the hole (entry 10). The hole of
+  `lengthReverseLaw`, of a `foreach` type, gets no candidates (entry 9).
+* Hypotheses of a dependent function type as parameters of the hole's
+  definition (`renameCompEq`, `renameSubst`, `subSub`, `subSubW`): the
+  definition's type does not translate, so it has no induction hypothesis.
+* Splits three levels deep (`decEqTy (TArr a1 a2) b`, `subInvDist`), a cycle
+  of more than two definitions (`subInvJoinR1` and `subInvJoinR2` through
+  `subInv`), a function argument with `foreach` parameters (`decIn`, two
+  clauses), a witness of a Sigma type (`plusExists`), a `where` definition
+  (`swapTyping`), three single-clause proofs of Substitution with a case
+  inside (`subId`, `renSubst`, `substRename`), and a lemma call with type
+  applications (`substitution`).
 
 Not yet done:
 
@@ -491,10 +534,10 @@ Each step is one change that can be reviewed:
    (see The GHC host).
 6. Partly done. Decisions and negations: types with no value, calls of
    lemmas with such a result type, matches on `Refl`, variables of function
-   types, and splits on a recursive call. Left: a function argument with
-   `foreach` parameters (`decIn decEq`), a witness of a Sigma type (`Pair
-   (plus m n) Refl`), hypotheses with a `forall`, and a mutual recursion as
-   the induction hypothesis.
+   types, splits on a recursive call, and a recursive call through another
+   definition (a cycle of two). Left: a function argument with `foreach`
+   parameters (`decIn decEq`), a witness of a Sigma type (`Pair (plus m n)
+   Refl`), parameters of a dependent function type, and longer cycles.
 
 The checker of the example uses the same normal forms as the automaton, so
 it tests only the bookkeeping of the automaton. The plugin's check
