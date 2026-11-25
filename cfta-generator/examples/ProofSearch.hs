@@ -126,7 +126,9 @@ schemes =
 
 -- | The constructors of the data types.
 datatypes :: Map.Map Name [Name]
-datatypes = Map.fromList [("Nat", ["Zero", "Succ"]), ("[]", ["[]", ":"]), ("LE", ["ZleN", "SleS"]), ("Vec", ["VNil", "VCons"])]
+datatypes =
+    Map.fromList
+        [("Nat", ["Zero", "Succ"]), ("[]", ["[]", ":"]), ("LE", ["ZleN", "SleS"]), ("Vec", ["VNil", "VCons"]), ("Void", [])]
 
 -- | Variables of type Nat.
 nats :: [Name] -> [(Name, Type)]
@@ -921,9 +923,10 @@ term from 'rightOf'. A Cong checks the arguments at its positions.
 proves :: Problem -> Derivation -> (Index, Index) -> Bool
 proves problem derivation (left, right) = case derivation of
     Node Refl [] -> left == right
-    -- The search decides that the type has no value; the check knows the
-    -- variable only.
+    -- The search decides that the type has no value; the check does not
+    -- type the variable or the call.
     Node (Eliminate name) [] -> name `Map.member` problemScope problem || name `elem` map fst (problemHypotheses problem)
+    Node Contradiction [_] -> True
     Node Trans [first, second] -> case rightOf problem first left of
         Just middle -> proves problem first (left, middle) && proves problem second (middle, right)
         Nothing -> False
@@ -1076,10 +1079,25 @@ absurdHoles =
     , indexedHole "succNotLeZero = _" [] Nothing (le (suc (var "m")) zero `functionOf` void) (First "\\case {}")
     , indexedHole "zeroLeAny = _" [] Nothing (le zero (var "m") `functionOf` void) Nothing'
     , indexedHole "succLeZero p = _" [("p", le (suc (var "m")) zero)] Nothing (zero =~ suc zero) (First "case p of {}")
+    , Hole
+        "succLeSelf p = _"
+        ( Problem
+            equations
+            schemes
+            datatypes
+            (Map.fromList [("p", le (suc (var "m")) (var "m"))])
+            [ltIrrefl]
+            []
+            Nothing
+            (zero =~ suc zero)
+        )
+        (First "case ltIrrefl p of {}")
     ]
   where
     zeroSucc = zero =~ suc (var "n")
     void = TCon "Void" []
+    -- A lemma whose result type has no value.
+    ltIrrefl = Component "ltIrrefl" ["n"] [Argument (le (suc (var "n")) (var "n"))] void
 
 -- The induction hypothesis on two fields of evidence, whose sides are bare
 -- variables: its fixed arguments bind them.

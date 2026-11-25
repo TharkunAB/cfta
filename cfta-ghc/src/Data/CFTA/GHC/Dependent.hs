@@ -68,6 +68,7 @@ import GHC.Core.TyCon (
     FamTyConFlav (ClosedTypeFamilyTyCon),
     TyCon,
     famTyConFlav_maybe,
+    isAbstractTyCon,
     isAlgTyCon,
     isClassTyCon,
     isFamilyTyCon,
@@ -506,8 +507,10 @@ problem of Data.CFTA.Gen.Synthesis.Dependent:
 \* The components are GHC's candidates whose types translate and whose
   results matter for the goal: an equality, a type constructor in the goal
   (Dec and In of Dec (In x '[])), the type constructor of a type with index
-  arguments of a local variable, or a type constructor in a parameter of a
-  component with one of these results (One of CanOne :: One b -> Can b). A
+  arguments of a local variable, a data type with no constructors (Void of
+  remIrrefl :: RemoveFin c c y -> Void), or a type constructor in a
+  parameter of a component with one of these results (One of CanOne :: One
+  b -> Can b). A
   constructor of such a type (OneX1 of o :: One 'Nil) tells a split and the
   check for a type with no value which values the variable can have. The definition
   that holds the hole is not a component.
@@ -537,10 +540,22 @@ holeProblem context = do
             , not (combinator (componentResult component))
             ]
         -- The type constructors in the goal, of the local variables' types
-        -- with index arguments, and in the parameters of the components
-        -- with one of these results, until nothing changes.
+        -- with index arguments, the data types with no constructors, and in
+        -- the parameters of the components with one of these results, until
+        -- nothing changes.
         relevantNames =
-            fixpoint (Set.fromList (typeNames goal <> [name | (_, Dependent.TCon name arguments) <- locals, any isIndex arguments]))
+            fixpoint
+                ( Set.fromList
+                    ( typeNames goal
+                        <> [name | (_, Dependent.TCon name arguments) <- locals, any isIndex arguments]
+                        <> [ nameOf constructor
+                           | (_, typ) <- contextGlobals context
+                           , constructor <- nonDetEltsUniqSet (tyConsOfType typ)
+                           , isDatatype constructor
+                           , null (tyConDataCons constructor)
+                           ]
+                    )
+                )
         fixpoint names =
             let names' =
                     names
@@ -692,9 +707,17 @@ generalised component = component{componentTypeVariables = componentTypeVariable
         ICon _ arguments -> concatMap indexNames arguments
         ICall _ arguments -> concatMap indexNames arguments
 
--- | Whether a type constructor is a data type of values: not a class, a family, or a promoted constructor.
+{- | Whether a type constructor is a data type of values: not a class, a
+family, or a promoted constructor. An abstract data type, as a type whose
+module does not export its constructors, has no known constructors, so it is
+not one either.
+-}
 isDatatype :: TyCon -> Bool
-isDatatype constructor = isAlgTyCon constructor && not (isClassTyCon constructor) && null (isPromotedDataCon_maybe constructor)
+isDatatype constructor =
+    isAlgTyCon constructor
+        && not (isClassTyCon constructor)
+        && not (isAbstractTyCon constructor)
+        && null (isPromotedDataCon_maybe constructor)
 
 {- | The type constructors that some type constructors reach, with them: the
 families through their kinds and their equations, the data types through the

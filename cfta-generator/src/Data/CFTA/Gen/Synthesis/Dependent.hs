@@ -533,6 +533,10 @@ data Step
       Absurd
     | -- | A variable of the scope whose type has no value, as @case x of {}@. See Note [Absurd arguments].
       Eliminate !Name
+    | {- | A call whose result type has no value, as @case remIrrefl r of {}@. The
+      child is the call. See Note [Absurd arguments].
+      -}
+      Contradiction
     | {- | A function from an equality whose sides unify, as @\\Refl -> neq Refl@: the
       derivation of the result under the unifier. See Note [Matches on Refl].
       -}
@@ -556,8 +560,8 @@ transition Refl. Another state has these transitions:
   * Rewrite: a use of an equation at a subterm of the left side, forward or
     backward, and a child for the rewritten left side, in normal form, and
     the same right side.
-  * Eliminate: a variable or a hypothesis whose type has no value (see
-    Note [Absurd arguments]).
+  * Eliminate and Contradiction: a variable, a hypothesis, or a call whose
+    type has no value (see Note [Absurd arguments]).
 
 An equational proof is a chain of such steps from the left side to the right
 side (Birkhoff's completeness of equational logic), so the left side alone
@@ -1051,6 +1055,7 @@ goalAutomaton limits problem root = rounds 0 Map.empty [root]
         | left == right = [transition Refl []]
         | otherwise =
             eliminations
+                <> contradictions (equalityType left right)
                 <> [ transition (Use (ruleSource rule) (ruleName rule) (arguments rule substitution) direction) proofs
                    | rule <- rules
                    , (direction, substitution) <- usesAt problem rule (left, right)
@@ -1077,6 +1082,7 @@ goalAutomaton limits problem root = rounds 0 Map.empty [root]
             -- See Note [Absurd arguments].
             <> [transition Absurd [] | TCon "->" [argument, _] <- [state], uninhabited problem argument]
             <> eliminations
+            <> contradictions state
             -- See Note [Matches on Refl].
             <> [ transition (Intro body) []
                | TCon "->" [TCon ":~:" [TIndex left, TIndex right], result] <- [state]
@@ -1119,6 +1125,19 @@ goalAutomaton limits problem root = rounds 0 Map.empty [root]
         | (name, typ) <- Map.toList (problemScope problem) <> problemHypotheses problem
         , uninhabited problem typ
         ]
+    -- A call whose result type has no value proves every other state.
+    contradictions state = [transition Contradiction [empty] | empty <- emptyResults, empty /= state]
+    -- The result types with no value and no variables of the components and
+    -- of the functions of the scope.
+    emptyResults =
+        nubOrd
+            [ result
+            | result <-
+                map (normalType equations . componentResult) (usableComponents problem)
+                    <> [result | (_, typ) <- Map.toList (problemScope problem), (_ : _, result) <- applicationsOf (normalType equations typ)]
+            , Set.null (typeIndexVariables result <> typeVariablesOf result)
+            , uninhabited problem result
+            ]
     -- An ordinary argument of the induction hypothesis is a child, or a
     -- variable of the scope that is the clause's argument or inside it. See
     -- Note [The induction hypothesis].
@@ -1282,7 +1301,18 @@ search limits problem =
     let (automaton, states, truncated) = goalAutomaton limits problem (normalType (problemEquations problem) (problemGoal problem))
         listed = case FTA.termsByCost derivationCost automaton of
             [] -> []
-            (best, _) : _ -> map (expandDerivation . snd) (FTA.termsByCostUpTo (best + limitCostSlack limits) derivationCost automaton)
+            (best, _) : _ ->
+                filter
+                    (not . nested)
+                    (map (expandDerivation . snd) (FTA.termsByCostUpTo (best + limitCostSlack limits) derivationCost automaton))
+        -- A Contradiction with a refutation inside. See Note [Absurd arguments].
+        nested (Node step children) = case step of
+            Contradiction -> any refutes children
+            _ -> any nested children
+        refutes (Node step children) = case step of
+            Contradiction -> True
+            Eliminate _ -> True
+            _ -> any refutes children
      in Search listed states truncated
 
 {- | A derivation with each 'Rewrite' as a Trans of the use inside a chain of
@@ -1343,6 +1373,7 @@ renderDerivation derivation = case derivation of
     -- See Note [Absurd arguments].
     Node Absurd _ -> "\\case {}"
     Node (Eliminate name) _ -> "case " <> name <> " of {}"
+    Node Contradiction [call] -> "case " <> renderDerivation call <> " of {}"
     -- See Note [Matches on Refl].
     Node (Intro body) _ -> "\\Refl -> " <> renderDerivation body
     -- See Note [Transport].
@@ -1402,6 +1433,8 @@ renderTerm (Node step children) = case step of
     Cong _ _
         | [child] <- children -> "case " <> renderTerm child <> " of Refl -> Refl"
     Intro body -> "\\Refl -> " <> renderTerm body
+    Contradiction
+        | [call] <- children -> "case " <> renderTerm call <> " of {}"
     _ -> renderDerivation (Node step children)
   where
     application name arguments = Text.unwords (name : fill arguments children)
@@ -1666,17 +1699,26 @@ the leaf Absurd, written \case {}, and a variable of the scope or a
 hypothesis whose type has no value gives every state the leaf Eliminate,
 written case x of {}. A call stays open: the unification treats it as a
 match for every index term, so that a type with a call has a value.
+
+A data type with no constructors, as Void, has no value. A lemma or a
+function of the scope can have such a result type, as remIrrefl :: RemoveFin
+c c y -> Void. Then every other state has the step Contradiction, written
+case remIrrefl r of {}, whose child is the result type. The result type must
+have no variables, so that the child is one state for all its calls. A
+Contradiction or an Eliminate inside a Contradiction proves the goal without
+it, so 'search' does not give such a derivation.
 -}
 
 {- | Whether a type has no value: an equality of two index terms with
 different constructors at one place, or a data type where no constructor's
-result type unifies with it. See Note [Absurd arguments].
+result type unifies with it, as a data type with no constructors. See Note
+[Absurd arguments].
 -}
 uninhabited :: Problem -> Type -> Bool
 uninhabited problem typ = case normalType (problemEquations problem) typ of
     TCon ":~:" [TIndex left, TIndex right] -> clash left right
     typ'@(TCon name _)
-        | Just constructors@(_ : _) <- Map.lookup name (problemDatatypes problem) -> all (impossible typ') constructors
+        | Just constructors <- Map.lookup name (problemDatatypes problem) -> all (impossible typ') constructors
     _ -> False
   where
     clash left right = case (left, right) of
