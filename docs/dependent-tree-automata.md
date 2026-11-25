@@ -282,13 +282,26 @@ a Haskell expression that can replace the hole. The corpus has several forms
 for one derivation: `trans p q`, `cong @(plus m) p`, `cong Succ p` (PLFH's
 visible `cong`), `congSucc p`, `case p of Refl -> e`, and `rewrite p e`.
 
-The writer uses two forms, which need only `Refl` in scope:
+The writer gives each derivation in two forms:
 
-- One forward use is the call itself, as `lengthZip xs ys`.
-- Another derivation is a chain of matches on its uses, each once:
+- A case chain. One forward use is the call itself, as `lengthZip xs ys`.
+  Another derivation is a chain of matches on its uses, each once:
   `case plusSucc m k of Refl -> case plusComm m k of Refl -> Refl`. The
-  matches give GHC the equations as givens, and GHC's solver closes the goal
-  by rewriting. So `trans`, `sym`, and `Cong` do not appear in the text.
+  matches give GHC the equations as givens, and GHC's solver rewrites with
+  them. It needs only `Refl` in scope.
+- A term, which follows the steps of the derivation: `sym` for a backward
+  use, `trans` for a chain, and `cong` with a type application for a step at
+  the last argument of a call, as
+  `trans (cong @(plus x) (foldrPlusSeed xs z)) (sym (plusAssoc x (foldr plus Zero xs) z))`.
+
+GHC gives each given one orientation, and it does not decide every equation
+that the givens imply. The case chain of the step case of `foldrPlusSeed`
+needs the given of the induction hypothesis from right to left, and the fork
+rejects it; the term form compiles, and it is PLFH's own proof. The fork
+also rejects a call as a retained argument in a case scrutinee unless the
+binder's type is given, as `appendNilR @a (rev ys)` (entry 5 of
+`pita-notes.md`). So the host checks the forms in order and keeps those that
+GHC accepts.
 
 A derivation whose uses include all the uses of an earlier candidate is not
 a candidate: the earlier candidate proves the goal with fewer equations.
@@ -309,8 +322,8 @@ candidate without `plusSucc` in the step case of `plusComm` does not. At
 rewrite rules are on (GHC-83605), as for any proof; HaskLib turns the rules
 off in such a module.
 The example `cfta-proof-search` finds the corpus proof first for each of
-its HaskLib and PLFH holes, also with the lemmas of the Induction chapter of
-PLFH in scope, and each hole takes at most 26 ms at `-O0`. For the rearrangement `plus (plus m n) (plus p q) :~: plus (plus
+its HaskLib and PLFH holes, with the lemmas of the Induction and Lists
+chapters of PLFH in scope, and each hole takes at most 26 ms at `-O0`. For the rearrangement `plus (plus m n) (plus p q) :~: plus (plus
 m (plus n p)) q` it finds two uses of `plusAssoc`, where PLFH uses three.
 
 ## Plan
