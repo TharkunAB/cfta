@@ -381,12 +381,13 @@ users groups name = go (unitNameSet name)
 {- | The calls of the hole's definition in the body of another definition of
 its cycle, for a Dependent.Mutual: for each argument of each call, the
 position of the definition's parameter that the argument is, and whether it
-is a field of that parameter (through a constructor pattern or a case on
-it). Nothing when the body names another definition of the cycle, names the
-hole's definition other than at the head of a call, or calls the definition
-itself with an argument that is not its parameter, or a field of it, at a
-position that a call of the hole's definition takes. See Note [Mutual
-recursion] in Data.CFTA.Gen.Synthesis.Dependent.
+is a field of that parameter (a variable under a constructor of a pattern
+of the parameter, or of an alternative of a case on it). Nothing when the
+body names another definition of the cycle, names the hole's definition
+other than at the head of a call, or calls the definition itself, in any
+clause, with an argument that is not its parameter or a field of it at a
+position that a call of the hole's definition takes in some clause. See Note
+[Mutual recursion] in Data.CFTA.Gen.Synthesis.Dependent.
 -}
 mutualCalls :: HsValBinds GhcRn -> NameSet -> Name -> Name -> Maybe [[Maybe (Int, Bool)]]
 mutualCalls binds cycle hole definition = do
@@ -396,38 +397,47 @@ mutualCalls binds cycle hole definition = do
             | bind@FunBind{} <- universe binds :: [HsBindLR GhcRn GhcRn]
             , unLoc (fun_id bind) == definition
             ]
-    calls <- concat <$> traverse (matchCalls . unLoc) matches
+    clauses <- traverse (matchCalls . unLoc) matches
+    let calls = concatMap fst clauses
+        -- The positions that a call of the hole's definition takes, in any
+        -- clause: each call of the definition itself must keep them.
+        positions = nubOrd [position | call <- calls, Just (position, _) <- call]
     guard (not (null calls))
+    guard
+        ( and
+            [ fmap fst (size sizes =<< listToMaybe (drop position arguments)) == Just position
+            | (_, selfCalls) <- clauses
+            , (sizes, arguments) <- selfCalls
+            , position <- positions
+            ]
+        )
     pure calls
   where
-    matchCalls :: Match GhcRn (LHsExpr GhcRn) -> Maybe [[Maybe (Int, Bool)]]
+    -- The calls of the hole's definition in a clause, and the calls of the
+    -- definition itself with the sizes of the clause's variables.
+    matchCalls ::
+        Match GhcRn (LHsExpr GhcRn) -> Maybe ([[Maybe (Int, Bool)]], [(Map.Map Name (Int, Bool), [LHsExpr GhcRn])])
     matchCalls match = do
         let parameters = zip [0 ..] (unLoc (m_pats match))
             body = m_grhss match
             sizes =
                 grow
                     ( Map.fromList
-                        ( [(name, (position, False)) | (position, parameter) <- parameters, Just name <- [variableOf parameter]]
-                            <> [ (name, (position, True))
-                               | (position, parameter) <- parameters
-                               , Nothing <- [variableOf parameter]
-                               , name <- patternVariables parameter
-                               ]
-                        )
+                        [(name, size') | (position, parameter) <- parameters, (name, size') <- patternSizes (position, False) parameter]
                     )
-            -- A variable of an alternative of a case on a parameter, or on a
-            -- field of it, is a field of the parameter.
+            -- The variables of the alternatives of a case on a parameter, or
+            -- on a field of it.
             grow known =
                 let known' =
                         Map.union
                             known
                             ( Map.fromList
-                                [ (name, (position, True))
+                                [ (name, size')
                                 | HsCase _ scrutinee group <- universe body :: [HsExpr GhcRn]
-                                , Just (position, _) <- [size known scrutinee]
+                                , Just scrutineeSize <- [size known scrutinee]
                                 , alternative <- unLoc (mg_alts group)
                                 , pattern <- unLoc (m_pats (unLoc alternative))
-                                , name <- patternVariables pattern
+                                , (name, size') <- patternSizes scrutineeSize pattern
                                 ]
                             )
                  in if Map.size known' == Map.size known then known else grow known'
@@ -443,19 +453,19 @@ mutualCalls binds cycle hole definition = do
                     ]
             occurrences = [() | HsVar _ occurrence <- universe body :: [HsExpr GhcRn], unLocWithUserRdr occurrence `elemNameSet` cycle]
             calls = Map.elems spines
-            holeCalls = [map (size sizes) arguments | (name, arguments) <- calls, name == hole]
-            positions = nubOrd [position | call <- holeCalls, Just (position, _) <- call]
         guard (length occurrences == length calls)
         guard (all ((`elem` [hole, definition]) . fst) calls)
-        guard
-            ( and
-                [ fmap fst (size sizes =<< listToMaybe (drop position arguments)) == Just position
-                | (name, arguments) <- calls
-                , name == definition
-                , position <- positions
-                ]
+        pure
+            ( [map (size sizes) arguments | (name, arguments) <- calls, name == hole]
+            , [(sizes, arguments) | (name, arguments) <- calls, name == definition]
             )
-        pure holeCalls
+    -- The sizes of the variables of a pattern of a value of the given size:
+    -- a variable at the top has the size of the value, and a variable under
+    -- a constructor is a field of it.
+    patternSizes :: (Int, Bool) -> LPat GhcRn -> [(Name, (Int, Bool))]
+    patternSizes (position, field) pattern = case variableOf pattern of
+        Just name -> [(name, (position, field))]
+        Nothing -> [(name, (position, True)) | name <- patternVariables pattern]
     -- The head of an application, its place, and its arguments. A head
     -- without a place in the source is not a call that the analysis knows.
     spine :: HsExpr GhcRn -> [LHsExpr GhcRn] -> Maybe (Name, Maybe RealSrcSpan, [LHsExpr GhcRn])
@@ -474,6 +484,7 @@ mutualCalls binds cycle hole definition = do
     variableOf pattern = case unLoc pattern of
         VarPat _ variable -> Just (unLoc variable)
         ParPat _ inner -> variableOf inner
+        BangPat _ inner -> variableOf inner
         _ -> Nothing
 
 -- | The values of a type in a syntax tree, in pre-order.
