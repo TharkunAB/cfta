@@ -504,8 +504,13 @@ problem of Data.CFTA.Gen.Synthesis.Dependent:
   hypothesis. The other local variables are the scope.
 
 \* The components are GHC's candidates whose types translate and whose
-  results matter for the goal: an equality, or the type constructor of the
-  goal. The definition that holds the hole is not a component.
+  results matter for the goal: an equality, a type constructor in the goal
+  (Dec and In of Dec (In x '[])), the type constructor of a type with index
+  arguments of a local variable, or a type constructor in a parameter of a
+  component with one of these results (One of CanOne :: One b -> Can b). A
+  constructor of such a type (OneX1 of o :: One 'Nil) tells a split and the
+  check for a type with no value which values the variable can have. The definition
+  that holds the hole is not a component.
 
 \* The clause of the definition gives the induction hypothesis: the
   arguments are the clause's patterns as index terms. A clause with a
@@ -523,15 +528,37 @@ holeProblem context = do
         locals = [(name, given typ') | (name, typ) <- contextLocals context, Just name /= enclosing, Just typ' <- [typeOf named typ]]
         hypotheses = [(name, typ) | (name, typ@(Dependent.TCon ":~:" _)) <- locals]
         scope = Map.fromList [(name, typ) | (name, typ) <- locals, not (isEquality typ)]
-        components =
+        translated =
             [ component
             | (name, typ) <- contextGlobals context
             , Just name /= enclosing
             , name `notElem` map fst (contextLocals context)
             , Just component <- [componentOf name typ]
-            , relevant goal (componentResult component)
             , not (combinator (componentResult component))
             ]
+        -- The type constructors in the goal, of the local variables' types
+        -- with index arguments, and in the parameters of the components
+        -- with one of these results, until nothing changes.
+        relevantNames =
+            fixpoint (Set.fromList (typeNames goal <> [name | (_, Dependent.TCon name arguments) <- locals, any isIndex arguments]))
+        fixpoint names =
+            let names' =
+                    names
+                        <> Set.fromList
+                            [ name
+                            | component <- translated
+                            , Dependent.TCon result _ <- [componentResult component]
+                            , result /= ":~:"
+                            , result `Set.member` names
+                            , parameter <- componentParameters component
+                            , name <- typeNames (parameterType parameter)
+                            ]
+             in if names' == names then names else fixpoint names'
+        components = [component | component <- translated, relevant (componentResult component)]
+        relevant result = case result of
+            Dependent.TCon ":~:" _ -> True
+            Dependent.TCon name _ -> name `Set.member` relevantNames
+            _ -> False
         definition = do
             (name, patterns) <- contextClause context
             -- The global type has the definition's type variables; the local
@@ -565,10 +592,15 @@ holeProblem context = do
         _ -> False
     named variable = Map.findWithDefault (nameOf variable) (getKey (getUnique variable)) (contextNames context)
     given = substituteGivens named (map fst (contextLocals context)) (contextGivens context)
-    relevant goal result = case (result, goal) of
-        (Dependent.TCon ":~:" _, _) -> True
-        (Dependent.TCon name _, Dependent.TCon name' _) -> name == name'
+    isIndex argument = case argument of
+        Dependent.TIndex _ -> True
         _ -> False
+    typeNames typ = case typ of
+        Dependent.TCon name arguments -> name : concatMap typeNames arguments
+        _ -> []
+    parameterType parameter = case parameter of
+        Foreach _ typ -> typ
+        Argument typ -> typ
     -- An equality of two variables, as of Refl, sym, and trans: the search
     -- has these steps itself.
     combinator result = case result of
