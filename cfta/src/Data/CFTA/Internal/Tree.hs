@@ -13,6 +13,7 @@ module Data.CFTA.Internal.Tree (
     termLevelsBy,
     termsUpToBy,
     termsByCostBy,
+    termsByCostWithin,
     acceptsBy,
     andM,
     orM,
@@ -329,11 +330,31 @@ termsByCostBy ::
     (key -> Maybe c) ->
     key ->
     [(c, Term symbol)]
-termsByCostBy outgoing symbolOf childrenOf check cost least root =
+termsByCostBy = termsByCostWithin Nothing
+
+{- | 'termsByCostBy' with an optional bound: the search stops when the
+cheapest partial term costs more than the bound. Without the bound, a list
+with fewer terms than the caller reads makes the search build every partial
+term.
+-}
+termsByCostWithin ::
+    (Ord c) =>
+    Maybe c ->
+    (key -> [alternative]) ->
+    (alternative -> symbol) ->
+    (alternative -> [key]) ->
+    (alternative -> Term symbol -> Bool) ->
+    (alternative -> [c] -> c) ->
+    (key -> Maybe c) ->
+    key ->
+    [(c, Term symbol)]
+termsByCostWithin bound outgoing symbolOf childrenOf check cost least root =
     maybe [] (\k -> search 1 (Map.singleton (k, 0 :: Int) (Hole root))) (least root)
   where
     search serial queue = case Map.minViewWithKey queue of
         Nothing -> []
+        Just (((k, _), _), _)
+            | maybe False (k >) bound -> []
         Just (((k, _), partial), rest) -> case fill partial of
             -- A partial term without a hole is complete, and its key is its cost.
             Nothing -> [(k, term) | Just term <- [complete partial]] ++ search serial rest

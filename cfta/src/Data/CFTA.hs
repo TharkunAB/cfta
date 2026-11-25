@@ -44,6 +44,7 @@ module Data.CFTA (
     terms,
     termsUpToM,
     termsByCost,
+    termsByCostUpTo,
     ViewPath,
     ViewStep (..),
     StateView (..),
@@ -71,7 +72,7 @@ import Data.CFTA.Internal.Tree (
     acceptsBy,
     explore,
     termsBy,
-    termsByCostBy,
+    termsByCostWithin,
     termsUpToBy,
     toTreeBy,
     trimRows,
@@ -454,8 +455,21 @@ cheaper partial terms whose terms fail their constraints before a term that
 satisfies them, and then the search does not reach that term.
 -}
 termsByCost :: (Ord state, Eq symbol, Ord c) => (symbol -> [c] -> c) -> PlainFTA state symbol -> [(c, Term symbol)]
-termsByCost cost automaton =
-    termsByCostBy
+termsByCost = costOrder Nothing
+
+{- | 'termsByCost' up to a cost: the list ends when no further term costs the
+bound or less, also when the automaton has fewer terms than the caller reads.
+-}
+termsByCostUpTo ::
+    (Ord state, Eq symbol, Ord c) => c -> (symbol -> [c] -> c) -> PlainFTA state symbol -> [(c, Term symbol)]
+termsByCostUpTo bound = costOrder (Just bound)
+
+-- | The terms in the order of a cost, up to an optional bound.
+costOrder ::
+    (Ord state, Eq symbol, Ord c) => Maybe c -> (symbol -> [c] -> c) -> PlainFTA state symbol -> [(c, Term symbol)]
+costOrder bound cost automaton =
+    termsByCostWithin
+        bound
         (transitionsFrom automaton)
         transitionSymbol
         transitionChildren
