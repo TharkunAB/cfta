@@ -104,7 +104,7 @@ import GHC.Rename.Expr (rnLExpr)
 import GHC.Tc.Errors.Hole.FitTypes (
     HoleFit (RawHoleFit, TcHoleFit),
     HoleFitCandidate (..),
-    TcHoleFit (hfRefLvl),
+    TcHoleFit (hfName, hfRefLvl, hfWrap),
     TypedHole (..),
  )
 import GHC.Tc.Errors.Hole.Plugin (HoleFitPlugin (..), HoleFitPluginR (..))
@@ -226,7 +226,8 @@ GHC gives the fits of a hole twice: the valid fits, and the refinement fits,
 which GHC computes by default for Dependent Haskell. The proofs go before the
 valid fits only, so a list with a refinement fit stays as it is. A list
 without fits can be either one. A fit of GHC that writes a proof as an
-expression with its type, as @plusZeroR m :: plus m 'Zero :~: m@, goes.
+expression with its type, as @plusZeroR m :: plus m 'Zero :~: m@, goes, and
+so does a fit of GHC of an identifier alone that is also a proof.
 -}
 holeFits :: Options -> HoleFitPluginR
 holeFits options =
@@ -254,7 +255,8 @@ holeFits options =
         RawHoleFit document ->
             spaced (fst (Text.breakOn "::" (Text.pack (showSDocUnsafe (withPprStyle defaultUserStyle document)))))
                 `elem` map spaced found
-        TcHoleFit _ -> False
+        -- A fit of an identifier alone, as Token for the hole of a Token.
+        TcHoleFit found' -> hfRefLvl found' == 0 && null (hfWrap found') && nameOf (hfName found') `elem` found
     spaced = Text.unwords . Text.words
 
 {- | The proofs of a hole: at most the given number, each one that GHC
@@ -337,7 +339,7 @@ proofs options candidates hole = case th_hole hole of
                 -- signature, and the binder stack has its monomorphic one,
                 -- with another unique.
                 let terms = [identifier | identifier <- identifiers, Just (nameOf identifier) /= fmap nameOf function]
-                 in firstAccepted (optionFits options) (logged function terms goal) $
+                 in firstAccepted (optionFits options) (logged function terms goal) . nubOrd $
                         case Dependent.candidates limits problem' of
                             [] -> Dependent.splits limits problem'
                             direct -> direct
