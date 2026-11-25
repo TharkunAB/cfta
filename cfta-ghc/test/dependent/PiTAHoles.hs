@@ -16,11 +16,13 @@ zipLaw xs ys = _
 stepCase :: foreach (m :: Nat) -> foreach (n :: Nat) -> plus m n :~: plus n m -> plus ('Succ m) n :~: plus n ('Succ m)
 stepCase m n ih = _
 
--- A proof by induction: the search splits on m.
+-- A proof by induction. The other definitions of this module with this type
+-- prove it, so the search does not split on m.
 plusZeroR :: foreach (m :: Nat) -> plus m 'Zero :~: m
 plusZeroR m = _
 
--- A clause of a proof by induction: the induction hypothesis is plusZeroR' m.
+-- A clause of a proof by induction: the induction hypothesis is plusZeroR' m,
+-- and the other definitions with this type prove it too.
 plusZeroR' :: foreach (m :: Nat) -> plus m 'Zero :~: m
 plusZeroR' Zero = Refl
 plusZeroR' (Succ m) = _

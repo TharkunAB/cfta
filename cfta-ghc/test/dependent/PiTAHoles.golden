@@ -6,27 +6,24 @@ Found hole: _ :: Succ (plus m5 n5) :~: plus n5 (Succ m5)
         trans (cong @'Succ ih) (sym (plusSucc n m))
 
 Found hole: _ :: plus m4 Zero :~: m4
-        case m of { Zero -> Refl; Succ m' -> (case plusZeroR m' of Refl -> Refl) }
-        case m of { Zero -> Refl; Succ m' -> cong @'Succ (plusZeroR m') }
-        case m of { Zero -> Refl; Succ m' -> stepCase m' Zero (plusZeroR m') }
-        plusZeroR' m :: plus m4 Zero :~: m4
-        plusZeroL m :: plus m4 Zero :~: m4
-        plusZeroLoop m :: plus m4 Zero :~: m4
+        plusZeroR' m
+        plusZeroL m
+        plusZeroLoop m
 
 Found hole: _ :: Succ (plus m2 Zero) :~: Succ m2
+        plusZeroL (Succ m)
+        plusZeroLoop (Succ m)
         plusZeroR (Succ m)
-        case plusZeroR m of Refl -> Refl
-        cong @'Succ (plusZeroR m)
-        case plusZeroR' m of Refl -> Refl
-        cong @'Succ (plusZeroR' m)
-        stepCase m Zero (plusZeroR m)
+        case plusZeroL m of Refl -> Refl
+        cong @'Succ (plusZeroL m)
+        case plusZeroLoop m of Refl -> Refl
         (Some hole fits suppressed; use -fmax-valid-hole-fits=N or -fno-max-valid-hole-fits)
 
 Found hole: _ :: LE (Succ n4) (Succ n4)
         SleS (leRefl n)
 
 Found hole: _ :: Vec a (plus n3 Zero)
-        case plusZeroR n of Refl -> v
+        case plusZeroL n of Refl -> v
 
 Found hole: _ :: plus m3 Zero :~: m3
         plusZeroR m
@@ -46,9 +43,9 @@ Found hole: _ :: Dec (Succ m1 :~: Succ n2)
         case decEqNat m n of { Yes r1 -> Yes (case r1 of Refl -> Refl); No r1 -> No (\Refl -> r1 Refl) }
         case decEqNat m n of { Yes r1 -> Yes (cong @'Succ r1); No r1 -> No (\Refl -> r1 Refl) }
         case decEqNat m n of { Yes r1 -> (case r1 of Refl -> Yes Refl); No r1 -> No (\Refl -> r1 Refl) }
+        case decEqNat m m of { Yes r1 -> (case decEqNat m n of { Yes r1 -> Yes (case r1 of Refl -> Refl); No r1 -> No (\Refl -> r1 Refl) }); No r1 -> (case r1 Refl of {}) }
         case decEqNat m m of { Yes r1 -> (case decEqNat m n of { Yes r1 -> Yes (case r1 of Refl -> Refl); No r1 -> No (\Refl -> r1 Refl) }); No r1 -> No (\Refl -> r1 Refl) }
-        case decEqNat m m of { Yes r1 -> (case decEqNat m n of { Yes r1 -> Yes (case r1 of Refl -> Refl); No r1 -> No (\Refl -> r1 Refl) }); No r1 -> (case decEqNat m m of { Yes r1' -> No (\Refl -> r1 Refl); No r1' -> No (\Refl -> r1 Refl) }) }
-        case decEqNat m m of { Yes r1 -> (case decEqNat m n of { Yes r1 -> Yes (cong @'Succ r1); No r1 -> No (\Refl -> r1 Refl) }); No r1 -> No (\Refl -> r1 Refl) }
+        case decEqNat m m of { Yes r1 -> (case decEqNat m n of { Yes r1 -> Yes (cong @'Succ r1); No r1 -> No (\Refl -> r1 Refl) }); No r1 -> (case r1 Refl of {}) }
 
 Found hole: _ :: (_ : (xs ++ '[])) :~: (_ : xs)
         case appendNilR xs of Refl -> Refl
