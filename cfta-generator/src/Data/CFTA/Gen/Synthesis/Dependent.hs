@@ -787,12 +787,32 @@ parameter. See Note [Typed bindings].
 usable :: Problem -> Rule -> Substitution -> Bool
 usable problem rule substitution =
     all (`Map.member` substitutionIndices substitution) needed
+        && all
+            (termOfScope problem)
+            [value | name <- ruleArguments rule, Just value <- [Map.lookup name (substitutionIndices substitution)]]
         && ruleAllowed rule substitution
         && typedBindings problem (ruleTypeVariables rule) (ruleTypes rule) substitution
   where
     needed =
         Set.fromList (ruleArguments rule)
             <> (Set.unions (map typeIndexVariables (ruleProofs rule)) `Set.intersection` ruleBinders rule)
+
+{- | Whether an index term is a term that a candidate can write: each
+variable is a variable of the scope, and each call is of a variable of the
+scope or of a function with equations or a scheme. An index variable of a
+type that is not a term, as the @p@ of @plusMonoR :: foreach (n :: Nat) ->
+LE p q -> ...@, is not one.
+-}
+termOfScope :: Problem -> Index -> Bool
+termOfScope problem index = case index of
+    IVar name -> name `Map.member` problemScope problem
+    ICon _ arguments -> all (termOfScope problem) arguments
+    ICall function arguments ->
+        ( function `Map.member` problemScope problem
+            || function `Map.member` problemEquations problem
+            || function `Map.member` problemSchemes problem
+        )
+            && all (termOfScope problem) arguments
 
 {- | Whether the bindings of dependent parameters have the parameters' types,
 with the given type variables flexible. See Note [Typed bindings].
@@ -1055,6 +1075,12 @@ goalAutomaton limits problem root = rounds 0 Map.empty [root]
             [(name, typ) | Foreach name typ <- componentParameters component]
             substitution
         , all (`Map.member` substitutionIndices substitution) [name | Foreach name _ <- componentParameters component]
+        , all
+            (termOfScope problem)
+            [ value
+            | Foreach name _ <- componentParameters component
+            , Just value <- [Map.lookup name (substitutionIndices substitution)]
+            ]
         ]
     -- A parameter type with a variable that has no binding takes the
     -- bindings of each variable of the scope whose type matches it.
