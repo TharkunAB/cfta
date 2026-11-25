@@ -65,7 +65,6 @@ import Data.Containers.ListUtils (nubOrd)
 import Data.Map.Strict (Map)
 import qualified Data.Map.Strict as Map
 import Data.Maybe (isJust, listToMaybe, mapMaybe)
-import qualified Data.Sequence as Seq
 import Data.Set (Set)
 import qualified Data.Set as Set
 import Data.Text (Text)
@@ -454,20 +453,21 @@ data Induction = Induction
     deriving (Show)
 
 {- | The bounds of a search: the most states to expand, how many nodes the
-middle term of a @trans@ can have beyond the larger side of the goal, and
-the most derivations that 'candidates' reads. An automaton with a cycle has
-infinitely many derivations.
+middle term of a @trans@ can have beyond the larger side of the goal, how
+much larger than the smallest derivation a listed derivation can be, and the
+most derivations that 'candidates' reads.
 -}
 data Limits = Limits
     { limitStates :: !Int
     , limitSlack :: !Int
+    , limitCostSlack :: !Int
     , limitDerivations :: !Int
     }
     deriving (Show)
 
--- | Two thousand states, four more nodes, and five hundred derivations.
+-- | Two thousand states, four more nodes, two more steps, and five hundred derivations.
 defaultLimits :: Limits
-defaultLimits = Limits{limitStates = 2000, limitSlack = 4, limitDerivations = 500}
+defaultLimits = Limits{limitStates = 2000, limitSlack = 4, limitCostSlack = 2, limitDerivations = 500}
 
 -- | The direction in which a derivation uses an equation.
 data Direction = Forward | Backward
@@ -777,33 +777,61 @@ unifyTypes unifier left right = case (resolve unifier left, resolve unifier righ
         TCon _ arguments -> Set.unions (map flexibleIn arguments)
         TIndex _ -> Set.empty
 
+{- Note [Building in rounds]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+The table grows by depth: a round expands each state of the frontier, the
+states that the last round named and that have no transitions yet. After a
+round, the automaton has the expanded states and the frontier with no
+transitions, and its cheapest derivation of the goal has a cost.
+
+A derivation of size s has a depth of at most s, and its states are at
+most s - 1 transitions from the goal. So after d rounds the automaton has
+each derivation of size d or less. When the cheapest derivation costs d or
+less, no derivation is smaller, and the construction stops. Without the
+stop, the step case of plusAssoc expanded 1884 states for a derivation of
+size 2.
+
+'limitStates' bounds the expanded states. A round expands only as many
+states as the limit leaves, and the search is then truncated.
+-}
+
 {- | The automaton of the derivations of an equality, from the state of its
 two sides, with the number of states that it expanded and whether the limit
-of states stopped the expansion. See Note [Equality states].
+of states stopped the expansion. See Note [Equality states] and Note
+[Building in rounds].
 -}
 equalityAutomaton :: Limits -> Problem -> (Index, Index) -> (FTA.PlainFTA (Index, Index) Step, Int, Bool)
-equalityAutomaton limits problem root =
-    ( either (error . ("equalityAutomaton: " <>) . show) id (FTA.mkFTA root rows)
-    , length [() | (_, _ : _) <- rows]
-    , truncated
-    )
+equalityAutomaton limits problem root = rounds 0 Map.empty [root]
   where
-    (rows, truncated) = explore Set.empty (Seq.singleton root) [] False
     equations = problemEquations problem
     rules = problemRules problem
     bound = limitSlack limits + max (indexSize (fst root)) (indexSize (snd root))
-    explore expanded queue acc stopped = case Seq.viewl queue of
-        Seq.EmptyL -> (acc, stopped)
-        state Seq.:< rest
-            | state `Set.member` expanded -> explore expanded rest acc stopped
-            | Set.size expanded >= limitStates limits -> explore (Set.insert state expanded) rest ((state, []) : acc) True
-            | otherwise ->
-                let outgoing = transitions state
-                 in explore
-                        (Set.insert state expanded)
-                        (rest <> Seq.fromList (concatMap FTA.transitionChildren outgoing))
-                        ((state, outgoing) : acc)
-                        stopped
+    rounds depth table frontier
+        | null frontier = (automaton table [], Map.size table, False)
+        | Map.size table >= limitStates limits = (automaton table frontier, Map.size table, True)
+        | otherwise =
+            let (now, later) = splitAt (limitStates limits - Map.size table) frontier
+                expanded = [(state, transitions state) | state <- now]
+                table' = Map.union table (Map.fromList expanded)
+                next =
+                    nubOrd $
+                        later
+                            <> [ child
+                               | (_, outgoing) <- expanded
+                               , FTA.Transition _ children _ <- outgoing
+                               , child <- children
+                               , child `Map.notMember` table'
+                               ]
+                built = automaton table' next
+             in case cheapest built of
+                    Just cost | cost <= depth + 1 -> (built, Map.size table', False)
+                    _ -> rounds (depth + 1) table' next
+    automaton table frontier =
+        either
+            (error . ("equalityAutomaton: " <>) . show)
+            id
+            (FTA.mkFTA root (Map.toList table <> [(state, []) | state <- frontier, state `Map.notMember` table]))
+    cheapest built = fst <$> listToMaybe (FTA.termsByCost derivationCost built)
     transition step children = FTA.Transition step children noConstraint
     transitions (left, right)
         | left == right = [transition Refl []]
@@ -841,9 +869,10 @@ equalityAutomaton limits problem root =
             | function == function' && length arguments' == length others -> Just (arguments', others)
         _ -> Nothing
 
-{- | A search: the derivations of the goal, smallest first, as a lazy list,
-the number of states with transitions, and whether 'limitStates' stopped the
-construction. A goal that is not an equality has no derivations.
+{- | A search: the derivations of the goal, smallest first, up to
+'limitCostSlack' steps more than the smallest, the number of expanded
+states, and whether 'limitStates' stopped the construction. A goal that is
+not an equality has no derivations.
 -}
 data Search = Search
     { searchDerivations :: [Derivation]
@@ -857,7 +886,14 @@ search limits problem = case equalitySides (normalType (problemEquations problem
     Nothing -> Search [] 0 False
     Just root ->
         let (automaton, states, truncated) = equalityAutomaton limits problem root
-         in Search (map snd (FTA.termsByCost (\_ costs -> 1 + sum costs :: Int) automaton)) states truncated
+            listed = case FTA.termsByCost derivationCost automaton of
+                [] -> []
+                (best, _) : _ -> map snd (FTA.termsByCostUpTo (best + limitCostSlack limits) derivationCost automaton)
+         in Search listed states truncated
+
+-- | The cost of a derivation: its size.
+derivationCost :: Step -> [Int] -> Int
+derivationCost _ costs = 1 + sum costs
 
 -- | The derivations of an equality goal, smallest first, as a lazy list.
 derivations :: Limits -> Problem -> [Derivation]
