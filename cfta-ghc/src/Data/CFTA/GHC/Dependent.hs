@@ -131,6 +131,7 @@ import GHC.Tc.Utils.Monad (
  )
 import GHC.Tc.Utils.TcMType (cloneWantedCtEv)
 import GHC.Tc.Zonk.TcType (zonkTcType)
+import GHC.Types.Basic (TopLevelFlag (TopLevel))
 import GHC.Types.Error (
     Diagnostic (diagnosticMessage),
     MsgEnvelope (errMsgDiagnostic),
@@ -250,6 +251,7 @@ proofs options candidates hole = case th_hole hole of
         let environment = ctLocEnv (hole_loc hole')
             enclosing = listToMaybe [found | MatchInCtxt match <- ctl_ctxt environment, Just found <- [clause match]]
             bound = [identifier | TcIdBndr identifier _ <- ctl_bndrs environment]
+            topLevel = [nameOf identifier | TcIdBndr identifier TopLevel <- ctl_bndrs environment]
             identifiers = bound <> aliases goal bound (maybe [] (concatMap patternVariables . snd) enclosing)
             givens = [varType given | implication <- th_implics hole, given <- ic_given implication]
         locals <- traverse zonked identifiers
@@ -269,6 +271,7 @@ proofs options candidates hole = case th_hole hole of
                     , contextClause = enclosing
                     , contextNames = names
                     , contextGivens = givens
+                    , contextTopLevel = topLevel
                     }
             problem = holeProblem context
         when (optionDebug options) . liftIO . hPutStrLn stderr $ case problem of
@@ -441,8 +444,9 @@ lookupCandidate candidate = case candidate of
 innermost first), the candidates of GHC's hole fits, the clause of the
 definition that holds the hole (the definition's name and the patterns of
 its arguments), the source names of the variables by their uniques (see
-Note [Tidied holes]), and the givens of the hole's implications (see Note
-[Givens of a hole]).
+Note [Tidied holes]), the givens of the hole's implications (see Note
+[Givens of a hole]), and the names of the module's top-level definitions
+among the local variables.
 -}
 data Context = Context
     { contextGoal :: Type
@@ -451,6 +455,7 @@ data Context = Context
     , contextClause :: Maybe (Text, [LPat GhcRn])
     , contextNames :: Map.Map Word64 Text
     , contextGivens :: [Type]
+    , contextTopLevel :: [Text]
     }
 
 {- Note [Tidied holes]
@@ -507,7 +512,9 @@ problem of Data.CFTA.Gen.Synthesis.Dependent:
   hole the top-level definitions of its module as local variables, with
   their polymorphic types (remIrrefl in PLFH's Confluence). Such a type does
   not translate as the type of a local variable, so the definition is a
-  component, from GHC's candidates.
+  component, from GHC's candidates. Another local variable whose type does
+  not translate, as a hypothesis eq :: foreach (x :: Fin m) -> r1 x :~: r2
+  x, is a component too, with the hole's names and givens.
 
 \* The components are GHC's candidates whose types translate and whose
   results matter for the goal: an equality, a type constructor in the goal
@@ -544,6 +551,24 @@ holeProblem context = do
             , Just component <- [componentOf name typ]
             , not (combinator component)
             ]
+                <> hypothesisComponents
+        -- A local variable of a dependent function type, as eq :: foreach
+        -- (x :: Fin m) -> r1 x :~: r2 x, is a component with the hole's
+        -- names and givens.
+        hypothesisComponents =
+            [ component
+                { componentParameters = map refineParameter (componentParameters component)
+                , componentResult = given (componentResult component)
+                }
+            | (name, typ) <- contextLocals context
+            , Just name /= enclosing
+            , name `notElem` contextTopLevel context
+            , name `notElem` map fst locals
+            , Just component <- [componentWith named name typ]
+            ]
+        refineParameter parameter = case parameter of
+            Foreach name typ -> Foreach name (given typ)
+            Argument typ -> Argument (given typ)
         -- The type constructors in the goal, of the local variables' types
         -- with index arguments, the data types with no constructors, and in
         -- the parameters of the components with one of these results, until
@@ -823,10 +848,14 @@ schemeOf constructor
 type with a context or with a forall after an argument.
 -}
 componentOf :: Text -> Type -> Maybe Component
-componentOf name typ = do
+componentOf = componentWith nameOf
+
+-- | A component of a type, with the names of its variables from the given function.
+componentWith :: (Var -> Text) -> Text -> Type -> Maybe Component
+componentWith named name typ = do
     let (variables, body) = forAlls typ
     (parameters, result) <- parametersOf body
-    Component name (map nameOf variables) parameters <$> typeOf nameOf result
+    Component name (map named variables) parameters <$> typeOf named result
   where
     forAlls t = case t of
         ForAllTy _ (Bndr variable _) body -> let (variables, body') = forAlls body in (variable : variables, body')
@@ -835,12 +864,12 @@ componentOf name typ = do
         | Just t' <- coreView t = parametersOf t'
     parametersOf t = case t of
         DepFunTy _ binder body -> do
-            typ' <- typeOf nameOf (varType binder)
+            typ' <- typeOf named (varType binder)
             (parameters, result) <- parametersOf body
-            pure (Foreach (nameOf binder) typ' : parameters, result)
+            pure (Foreach (named binder) typ' : parameters, result)
         FunTy{ft_af = flag, ft_arg = argument, ft_res = result}
             | isVisibleFunArg flag -> do
-                typ' <- typeOf nameOf argument
+                typ' <- typeOf named argument
                 (parameters, result') <- parametersOf result
                 pure (Argument typ' : parameters, result')
             | otherwise -> Nothing
@@ -979,6 +1008,7 @@ the goal that is not in the binder stack for the variable of the pattern
 whose name is its name without the digits of tidying, when only one pattern
 has that name, and gives the variable the name of the pattern. The renamer
 then finds it for an m of a candidate, and the search has it in the scope.
+
 -}
 
 -- | The variables that the patterns of a clause bind.
