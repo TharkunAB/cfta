@@ -10,8 +10,10 @@ are equal when their normal forms are equal. The equations of a function
 follow the semantics of a closed type family, as the Dependent Haskell fork of
 GHC writes them. See Note [Closed-family normal forms].
 
-The design is on the page @docs/dependent-tree-automata.md@. This module has
-no automaton yet.
+The design is on the page @docs/dependent-tree-automata.md@. 'derivations'
+searches for the proofs of an equality goal with an automaton whose states
+are pairs of normal forms (see Note [Equality states]), and
+'renderDerivation' writes each one as an expression for a typed hole.
 -}
 module Data.CFTA.Gen.Synthesis.Dependent (
     -- * Index terms and types
@@ -38,15 +40,37 @@ module Data.CFTA.Gen.Synthesis.Dependent (
     Parameter (..),
     Component (..),
     instantiate,
+
+    -- * Proof search for equality goals
+    Scheme (..),
+    Problem (..),
+    Induction (..),
+    Limits (..),
+    defaultLimits,
+    Direction (..),
+    Source (..),
+    Step (..),
+    Derivation,
+    derivations,
+    candidates,
+    renderDerivation,
+    renderIndex,
 ) where
 
 import Control.Monad (foldM, zipWithM)
+import Data.Containers.ListUtils (nubOrd)
 import Data.Map.Strict (Map)
 import qualified Data.Map.Strict as Map
+import Data.Maybe (isJust, mapMaybe)
+import qualified Data.Sequence as Seq
 import Data.Set (Set)
 import qualified Data.Set as Set
 import Data.Text (Text)
 import qualified Data.Text as Text
+
+import qualified Data.CFTA as FTA
+import Data.CFTA.Constraint (noConstraint)
+import Data.CFTA.Term (Term (Node))
 
 -- | The name of a variable, a constructor, a function, or a type constructor.
 type Name = Text
@@ -234,12 +258,22 @@ data Substitution = Substitution
 emptySubstitution :: Substitution
 emptySubstitution = Substitution Map.empty Map.empty
 
--- | Replace the variables of an index term at the same time.
+{- | Replace the variables of an index term at the same time. A call of a
+variable applies the term of the variable to the arguments: a variable gets
+them as a call, and a partial application gets more arguments. So the
+equation @map f (x : xs) = f x : map f xs@ works with @f@ as @plus m@.
+-}
 substituteIndex :: Map Name Index -> Index -> Index
 substituteIndex bindings index = case index of
     IVar variable -> Map.findWithDefault index variable bindings
     ICon constructor arguments -> ICon constructor (map (substituteIndex bindings) arguments)
-    ICall function arguments -> ICall function (map (substituteIndex bindings) arguments)
+    ICall function arguments ->
+        let arguments' = map (substituteIndex bindings) arguments
+         in case Map.lookup function bindings of
+                Nothing -> ICall function arguments'
+                Just (IVar function') -> ICall function' arguments'
+                Just (ICall function' given) -> ICall function' (given <> arguments')
+                Just (ICon constructor given) -> ICon constructor (given <> arguments')
 
 -- | Replace the index variables and the type variables of a type at the same time.
 substituteType :: Substitution -> Type -> Type
@@ -326,6 +360,515 @@ instantiate equations component substitution =
     (map (normal . parameterType) (componentParameters component), normal (componentResult component))
   where
     normal = normalType equations . substituteType substitution
-    parameterType parameter = case parameter of
-        Foreach _ typ -> typ
-        Argument typ -> typ
+
+-- | The type of a parameter.
+parameterType :: Parameter -> Type
+parameterType parameter = case parameter of
+    Foreach _ typ -> typ
+    Argument typ -> typ
+
+-- | The sides of an equality type @l :~: r@.
+equalitySides :: Type -> Maybe (Index, Index)
+equalitySides typ = case typ of
+    TCon ":~:" [TIndex left, TIndex right] -> Just (left, right)
+    _ -> Nothing
+
+-- | The index variables of an index term, also the variables that a call applies.
+indexVariables :: Index -> Set Name
+indexVariables index = case index of
+    IVar variable -> Set.singleton variable
+    ICon _ arguments -> Set.unions (map indexVariables arguments)
+    ICall function arguments -> Set.insert function (Set.unions (map indexVariables arguments))
+
+-- | The index variables of a type.
+typeIndexVariables :: Type -> Set Name
+typeIndexVariables typ = case typ of
+    TCon _ arguments -> Set.unions (map typeIndexVariables arguments)
+    TVar _ -> Set.empty
+    TIndex index -> indexVariables index
+
+-- | The number of nodes of an index term.
+indexSize :: Index -> Int
+indexSize index = case index of
+    IVar _ -> 1
+    ICon _ arguments -> 1 + sum (map indexSize arguments)
+    ICall _ arguments -> 1 + sum (map indexSize arguments)
+
+{- | Each subterm of an index term with a function that replaces it. The
+first is the term itself.
+-}
+subterms :: Index -> [(Index, Index -> Index)]
+subterms index =
+    (index, id) : case index of
+        IVar _ -> []
+        ICon constructor arguments -> inside (ICon constructor) arguments
+        ICall function arguments -> inside (ICall function) arguments
+  where
+    inside rebuild arguments =
+        [ (subterm, \replacement -> rebuild (before <> [replace replacement] <> after))
+        | (before, argument : after) <- [splitAt position arguments | position <- [0 .. length arguments - 1]]
+        , (subterm, replace) <- subterms argument
+        ]
+
+-- Proof search for equality goals
+
+{- | The type of a constructor or of a function: its type variables, the
+types of its arguments, and its result type.
+-}
+data Scheme = Scheme
+    { schemeVariables :: ![Name]
+    , schemeArguments :: ![Type]
+    , schemeResult :: !Type
+    }
+    deriving (Eq, Show, Read)
+
+{- | A proof search: the equations, the types of the constructors and the
+functions, the types of the variables in scope, the lemmas, the hypotheses in
+scope (a name and an equality type each), the induction hypothesis, and the
+goal. See Note [Typed bindings].
+-}
+data Problem = Problem
+    { problemEquations :: !Equations
+    , problemSchemes :: !(Map Name Scheme)
+    , problemScope :: !(Map Name Type)
+    , problemLemmas :: ![Component]
+    , problemHypotheses :: ![(Name, Type)]
+    , problemInduction :: !(Maybe Induction)
+    , problemGoal :: !Type
+    }
+    deriving (Show)
+
+{- | The definition that holds the hole, and the index terms of its dependent
+parameters in the clause, in order. For @plusComm m (Succ k) = _@ these are
+@m@ and @Succ k@. See Note [The induction hypothesis].
+-}
+data Induction = Induction
+    { inductionComponent :: !Component
+    , inductionArguments :: ![Index]
+    }
+    deriving (Show)
+
+{- | The bounds of a search: the most states to expand, how many nodes the
+middle term of a @trans@ can have beyond the larger side of the goal, and
+the most derivations that 'candidates' reads. An automaton with a cycle has
+infinitely many derivations.
+-}
+data Limits = Limits
+    { limitStates :: !Int
+    , limitSlack :: !Int
+    , limitDerivations :: !Int
+    }
+    deriving (Show)
+
+-- | Two thousand states, four more nodes, and five hundred derivations.
+defaultLimits :: Limits
+defaultLimits = Limits{limitStates = 2000, limitSlack = 4, limitDerivations = 500}
+
+-- | The direction in which a derivation uses an equation.
+data Direction = Forward | Backward
+    deriving (Eq, Ord, Show)
+
+-- | Where an equation comes from.
+data Source = Lemma | Hypothesis | InductionHypothesis
+    deriving (Eq, Ord, Show)
+
+{- | A step of a derivation, the symbol of a transition of the automaton. See
+Note [Equality states].
+-}
+data Step
+    = -- | The two sides have one normal form.
+      Refl
+    | {- | An equation with its dependent arguments and its direction. The
+      children are the proofs of its ordinary parameters.
+      -}
+      Use !Source !Name ![Index] !Direction
+    | -- | Two children: @l :~: m@ and @m :~: r@.
+      Trans
+    | {- | The left side, and the positions of its arguments where the right
+      side differs. A child for each position proves the two arguments equal.
+      -}
+      Cong !Index ![Int]
+    deriving (Eq, Ord, Show)
+
+{- | A derivation: a term of the automaton. 'renderDerivation' writes one as
+a Haskell expression.
+-}
+type Derivation = Term Step
+
+{- Note [Equality states]
+~~~~~~~~~~~~~~~~~~~~~~~~~
+A state of the equality automaton is the pair of the two sides of an
+equality type, in normal form. A state with equal sides has only the
+transition Refl. Another state has these transitions:
+
+  * Use: a lemma, a hypothesis, or the induction hypothesis whose conclusion
+    matches the two sides, forward or backward. A backward use is sym of
+    the forward use, so sym stands only at the leaves.
+  * Trans: a child for the left side and a middle term, and a child for the
+    middle term and the right side. A middle term is a rewrite of a side: a
+    subterm of a side replaced by the other side of an equation that
+    matches it, in normal form. So the middle terms come from the equations
+    and do not come from a guess.
+  * Cong: the two sides have one head (a constructor or a stuck call), and
+    a child for each argument where they differ.
+
+The search starts at the goal and adds the states that the transitions
+name, breadth first, up to 'limitStates'. A state past the limit has no
+transitions. The automaton can have cycles; cfta's cost order lists its
+terms, smallest first (Data.CFTA.termsByCost). This is congruence closure
+with a proof for each equality, as in Flatt et al., "Small Proofs from
+Congruence Closure" (FMCAD 2022). The cost is the size of the derivation.
+-}
+
+{- Note [The induction hypothesis]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+A call of the definition that holds the hole is an induction hypothesis
+when its dependent arguments are lexicographically smaller than those of
+the clause: in the order of the parameters, some argument is a strict
+subterm of the clause's argument through constructors, and each argument
+before it is the clause's argument. The arguments after it are free.
+
+So in `plusComm m (Succ k) = _`, the call `plusComm m k` is an induction
+hypothesis: m is the same, and k is inside Succ k. In
+`lengthReverseOnto (x : xs) acc = _`, the call
+`lengthReverseOnto xs (x : acc)` is one too, because xs is inside x : xs.
+The lexicographic order on structural subterms is well founded, so every
+clause of the definition that follows this rule terminates.
+-}
+
+-- | An equation that a derivation can use.
+data Rule = Rule
+    { ruleSource :: !Source
+    , ruleName :: !Name
+    , ruleBinders :: !(Set Name)
+    -- ^ The variables that matching binds.
+    , ruleArguments :: ![Name]
+    -- ^ The dependent parameters, in order.
+    , ruleTypes :: ![(Name, Type)]
+    -- ^ The types of the dependent parameters.
+    , ruleTypeVariables :: !(Set Name)
+    , ruleLeft :: !Index
+    , ruleRight :: !Index
+    , ruleProofs :: ![Type]
+    -- ^ The types of the ordinary parameters.
+    , ruleAllowed :: Substitution -> Bool
+    -- ^ A condition on the bindings (see Note [The induction hypothesis]).
+    }
+
+-- | The rules of a problem: its lemmas, its hypotheses, and the induction hypothesis.
+problemRules :: Problem -> [Rule]
+problemRules problem =
+    mapMaybe (componentRule Lemma (const True)) (problemLemmas problem)
+        <> mapMaybe hypothesisRule (problemHypotheses problem)
+        <> maybe [] (maybe [] pure . inductionRule) (problemInduction problem)
+  where
+    equations = problemEquations problem
+    componentRule source allowed component = do
+        (left, right) <- equalitySides (normalType equations (componentResult component))
+        let arguments = [name | Foreach name _ <- componentParameters component]
+        pure
+            Rule
+                { ruleSource = source
+                , ruleName = componentName component
+                , ruleBinders = Set.fromList (arguments <> componentTypeVariables component)
+                , ruleArguments = arguments
+                , ruleTypes = [(name, typ) | Foreach name typ <- componentParameters component]
+                , ruleTypeVariables = Set.fromList (componentTypeVariables component)
+                , ruleLeft = left
+                , ruleRight = right
+                , ruleProofs = [typ | Argument typ <- componentParameters component]
+                , ruleAllowed = allowed
+                }
+    hypothesisRule (name, typ) = do
+        (left, right) <- equalitySides (normalType equations typ)
+        pure (Rule Hypothesis name Set.empty [] [] Set.empty left right [] (const True))
+    inductionRule (Induction component clause) =
+        componentRule InductionHypothesis (decreasing component clause) component
+    decreasing component clause substitution =
+        decreases
+            [ Map.findWithDefault (IVar name) name (substitutionIndices substitution)
+            | Foreach name _ <- componentParameters component
+            ]
+            clause
+
+-- | Whether the arguments are lexicographically smaller than the clause's arguments.
+decreases :: [Index] -> [Index] -> Bool
+decreases arguments clause = case (arguments, clause) of
+    (argument : arguments', old : clause')
+        | argument `strictSubtermOf` old -> True
+        | argument == old -> decreases arguments' clause'
+    _ -> False
+  where
+    strictSubtermOf term outer = case outer of
+        ICon _ children -> any (\inner -> term == inner || term `strictSubtermOf` inner) children
+        _ -> False
+
+{- | The uses of a rule at an index term: the direction, the bindings, and the
+other side, in normal form.
+-}
+uses :: Problem -> Rule -> Index -> [(Direction, Substitution, Index)]
+uses problem rule term =
+    [ (Forward, substitution, normal (ruleRight rule) substitution)
+    | Just substitution <- [match (ruleLeft rule)]
+    , usable substitution
+    , normal (ruleLeft rule) substitution == term
+    ]
+        <> [ (Backward, substitution, normal (ruleLeft rule) substitution)
+           | Just substitution <- [match (ruleRight rule)]
+           , usable substitution
+           , normal (ruleRight rule) substitution == term
+           ]
+  where
+    equations = problemEquations problem
+    match side = matchIndex (ruleBinders rule) emptySubstitution side term
+    normal side substitution = normalForm equations (substituteIndex (substitutionIndices substitution) side)
+    -- Each dependent argument and each variable of the proof parameters
+    -- must have a binding.
+    needed =
+        Set.fromList (ruleArguments rule)
+            <> (Set.unions (map typeIndexVariables (ruleProofs rule)) `Set.intersection` ruleBinders rule)
+    usable substitution =
+        all (`Map.member` substitutionIndices substitution) needed
+            && ruleAllowed rule substitution
+            && typed substitution
+    -- See Note [Typed bindings].
+    flexible = Substitution Map.empty (Map.fromList [(name, TVar ("?rule." <> name)) | name <- Set.toList (ruleTypeVariables rule)])
+    typed substitution = isJust (foldM (check substitution) Map.empty (ruleTypes rule))
+    check substitution unifier (binder, declared) = case Map.lookup binder (substitutionIndices substitution) of
+        Nothing -> Just unifier
+        Just value -> case indexType problem binder unifier value of
+            Nothing -> Just unifier
+            Just (unifier1, actual) ->
+                unifyTypes unifier1 (normalType equations (substituteType flexible (substituteType substitution declared))) actual
+
+{- Note [Typed bindings]
+~~~~~~~~~~~~~~~~~~~~~~~~
+A binding of a dependent parameter must have the parameter's type. Without
+this check the right side `m` of `plusZero :: foreach (m :: Nat) -> plus m
+'Zero :~: m` matches every term, also a list.
+
+The type of an index term comes from the schemes of its constructors and
+functions and from the types of the variables in scope. Each use of a scheme
+gets fresh flexible type variables, whose names start with `?`. The type
+variables of a rule are flexible too, and the type variables of the scope
+are rigid. The check unifies the declared types of all the parameters of a
+use with the types of their bindings, so two parameters `xs :: [a]` and
+`ys :: [a]` need lists of one element type.
+
+A binding whose type the schemes and the scope do not give passes the
+check: GHC checks each candidate. Two index terms inside types unify without
+a comparison, for the same reason.
+-}
+
+{- | The type of an index term under a unifier, with fresh flexible type
+variables that start with the prefix. See Note [Typed bindings].
+-}
+indexType :: Problem -> Name -> Map Name Type -> Index -> Maybe (Map Name Type, Type)
+indexType problem = go
+  where
+    go place unifier index = case index of
+        IVar variable -> (unifier,) <$> Map.lookup variable (problemScope problem)
+        ICon name arguments -> scheme place unifier name arguments
+        ICall name arguments -> case Map.lookup name (problemScope problem) of
+            Just typ -> apply place unifier typ arguments
+            Nothing -> scheme place unifier name arguments
+    scheme place unifier name arguments = do
+        Scheme variables argumentTypes result <- Map.lookup name (problemSchemes problem)
+        let fresh = Substitution Map.empty (Map.fromList [(variable, TVar ("?" <> place <> "." <> variable)) | variable <- variables])
+            instantiated = substituteType fresh
+        apply place unifier (foldr (functionType . instantiated) (instantiated result) argumentTypes) arguments
+    apply place unifier typ arguments = foldM (applyOne place) (unifier, typ) (zip [0 :: Int ..] arguments)
+    applyOne place (unifier, function) (position, argument) = case resolve unifier function of
+        TCon "->" [parameter, result] -> do
+            (unifier1, actual) <- go (place <> "." <> Text.pack (show position)) unifier argument
+            unifier2 <- unifyTypes unifier1 parameter actual
+            pure (unifier2, result)
+        _ -> Nothing
+
+-- | The function type from the first type to the second.
+functionType :: Type -> Type -> Type
+functionType argument result = TCon "->" [argument, result]
+
+-- | Whether a type variable is flexible. See Note [Typed bindings].
+flexibleVariable :: Name -> Bool
+flexibleVariable = Text.isPrefixOf "?"
+
+-- | A type with the bindings of its flexible variables at its root.
+resolve :: Map Name Type -> Type -> Type
+resolve unifier typ = case typ of
+    TVar variable | Just bound <- Map.lookup variable unifier -> resolve unifier bound
+    _ -> typ
+
+-- | Unify two types: bind their flexible variables. See Note [Typed bindings].
+unifyTypes :: Map Name Type -> Type -> Type -> Maybe (Map Name Type)
+unifyTypes unifier left right = case (resolve unifier left, resolve unifier right) of
+    (TVar variable, TVar variable') | variable == variable' -> Just unifier
+    (TVar variable, other) | flexibleVariable variable -> bind variable other
+    (other, TVar variable) | flexibleVariable variable -> bind variable other
+    (TCon constructor arguments, TCon constructor' arguments')
+        | constructor == constructor' && length arguments == length arguments' ->
+            foldM (\current (argument, argument') -> unifyTypes current argument argument') unifier (zip arguments arguments')
+    (TIndex _, TIndex _) -> Just unifier
+    _ -> Nothing
+  where
+    bind variable other
+        | variable `Set.member` flexibleIn other = Nothing
+        | otherwise = Just (Map.insert variable other unifier)
+    flexibleIn typ = case resolve unifier typ of
+        TVar variable
+            | flexibleVariable variable -> Set.singleton variable
+            | otherwise -> Set.empty
+        TCon _ arguments -> Set.unions (map flexibleIn arguments)
+        TIndex _ -> Set.empty
+
+{- | The automaton of the derivations of an equality, from the state of its
+two sides. See Note [Equality states].
+-}
+equalityAutomaton :: Limits -> Problem -> (Index, Index) -> FTA.PlainFTA (Index, Index) Step
+equalityAutomaton limits problem root =
+    either (error . ("equalityAutomaton: " <>) . show) id (FTA.mkFTA root (explore Set.empty (Seq.singleton root) []))
+  where
+    equations = problemEquations problem
+    rules = problemRules problem
+    bound = limitSlack limits + max (indexSize (fst root)) (indexSize (snd root))
+    explore expanded queue rows = case Seq.viewl queue of
+        Seq.EmptyL -> rows
+        state Seq.:< rest
+            | state `Set.member` expanded -> explore expanded rest rows
+            | Set.size expanded >= limitStates limits -> explore (Set.insert state expanded) rest ((state, []) : rows)
+            | otherwise ->
+                let outgoing = transitions state
+                 in explore
+                        (Set.insert state expanded)
+                        (rest <> Seq.fromList (concatMap FTA.transitionChildren outgoing))
+                        ((state, outgoing) : rows)
+    transition step children = FTA.Transition step children noConstraint
+    transitions (left, right)
+        | left == right = [transition Refl []]
+        | otherwise =
+            [ transition (Use (ruleSource rule) (ruleName rule) (arguments rule substitution) direction) proofs
+            | rule <- rules
+            , (direction, substitution, other) <- uses problem rule left
+            , other == right
+            , Just proofs <- [traverse (proofState substitution) (ruleProofs rule)]
+            ]
+                <> [transition Trans [(left, middle), (middle, right)] | middle <- middles left right]
+                <> [ transition (Cong left positions) [(arguments' !! position, others !! position) | position <- positions]
+                   | Just (arguments', others) <- [sameHead left right]
+                   , let positions = [position | (position, argument, other) <- zip3 [0 ..] arguments' others, argument /= other]
+                   ]
+    arguments rule substitution =
+        [Map.findWithDefault (IVar name) name (substitutionIndices substitution) | name <- ruleArguments rule]
+    proofState substitution typ =
+        equalitySides (normalType equations (substituteType substitution typ))
+    middles left right =
+        Set.toList . Set.fromList $
+            [ middle
+            | side <- [left, right]
+            , (subterm, replace) <- subterms side
+            , rule <- rules
+            , (_, _, other) <- uses problem rule subterm
+            , let middle = normalForm equations (replace other)
+            , middle /= left
+            , middle /= right
+            , indexSize middle <= bound
+            ]
+    sameHead left right = case (left, right) of
+        (ICon constructor arguments', ICon constructor' others)
+            | constructor == constructor' && length arguments' == length others -> Just (arguments', others)
+        (ICall function arguments', ICall function' others)
+            | function == function' && length arguments' == length others -> Just (arguments', others)
+        _ -> Nothing
+
+{- | The derivations of an equality goal, smallest first, as a lazy list. A
+goal that is not an equality has none.
+-}
+derivations :: Limits -> Problem -> [Derivation]
+derivations limits problem = case equalitySides (normalType (problemEquations problem) (problemGoal problem)) of
+    Nothing -> []
+    Just root -> map snd (FTA.termsByCost (\_ costs -> 1 + sum costs :: Int) (equalityAutomaton limits problem root))
+
+{- Note [Writing candidates]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+A candidate is a Haskell expression that can replace the hole. A derivation
+that is one forward use is the application of the equation to its
+arguments, as `plusZero k`. Another derivation is a chain of matches on its
+uses, as the corpus writes many proofs:
+
+    case plusSucc m k of Refl -> case plusComm m k of Refl -> Refl
+
+The matches give GHC the equations of the uses as givens, and GHC's solver
+then closes the goal by rewriting with them. So the chain needs only Refl in
+scope, and not trans, sym, or cong. Each use appears once.
+-}
+
+-- | A derivation as a Haskell expression. See Note [Writing candidates].
+renderDerivation :: Derivation -> Text
+renderDerivation derivation = case derivation of
+    Node (Use _ name arguments Forward) proofs -> application name arguments proofs
+    _ -> chain (uses' derivation)
+  where
+    chain scrutinees = case scrutinees of
+        [] -> "Refl"
+        scrutinee : rest -> "case " <> scrutinee <> " of Refl -> " <> chain rest
+    uses' = nubOrd . map (\(name, arguments, proofs) -> application name arguments proofs) . derivationUses
+    application name arguments proofs =
+        Text.unwords (name : map (renderIndexAt 11) arguments <> map (parenthesize . renderDerivation) proofs)
+    parenthesize text = "(" <> text <> ")"
+
+{- | The uses of equations in a derivation, outside the proofs of their
+parameters: the name, the dependent arguments, and the proofs.
+-}
+derivationUses :: Derivation -> [(Name, [Index], [Derivation])]
+derivationUses (Node step children) = case step of
+    Use _ name arguments _ -> [(name, arguments, children)]
+    _ -> concatMap derivationUses children
+
+{- | The candidates of an equality goal, smallest first: each derivation as a
+Haskell expression, once. A derivation whose uses include all the uses of an
+earlier candidate is left out, because the earlier candidate proves the goal
+with fewer equations. The candidates come from the first
+'limitDerivations' derivations.
+-}
+candidates :: Limits -> Problem -> [Text]
+candidates limits problem = go [] (take (limitDerivations limits) (derivations limits problem))
+  where
+    go _ [] = []
+    go earlier (derivation : rest)
+        | any (`Set.isSubsetOf` used) earlier = go earlier rest
+        | otherwise = renderDerivation derivation : go (used : earlier) rest
+      where
+        used =
+            Set.fromList [(name, arguments, map renderDerivation proofs) | (name, arguments, proofs) <- derivationUses derivation]
+
+-- | An index term as a Haskell expression.
+renderIndex :: Index -> Text
+renderIndex = renderIndexAt 0
+
+{- | An index term as a Haskell expression at a precedence: 11 for an
+argument of an application, 0 for a whole expression. A function or a
+constructor with a symbolic name and two arguments is infix.
+-}
+renderIndexAt :: Int -> Index -> Text
+renderIndexAt precedence index = case index of
+    IVar variable -> variable
+    ICon "[]" [] -> "[]"
+    ICon "(,)" [first, second] -> "(" <> renderIndexAt 0 first <> ", " <> renderIndexAt 0 second <> ")"
+    ICon ":" [element, rest] ->
+        parenthesizeAbove 5 (renderIndexAt 6 element <> " : " <> renderIndexAt 5 rest)
+    ICon constructor arguments -> applied constructor arguments
+    ICall function arguments -> applied function arguments
+  where
+    applied name arguments = case arguments of
+        []
+            | symbolic name -> "(" <> name <> ")"
+            | otherwise -> name
+        [left, right]
+            | symbolic name -> parenthesizeAbove 5 (renderIndexAt 6 left <> " " <> name <> " " <> renderIndexAt 6 right)
+        _
+            | symbolic name -> parenthesizeAbove 10 (Text.unwords (("(" <> name <> ")") : map (renderIndexAt 11) arguments))
+            | otherwise -> parenthesizeAbove 10 (Text.unwords (name : map (renderIndexAt 11) arguments))
+    symbolic = Text.all (`elem` ("!#$%&*+./<=>?@\\^|-~:" :: String))
+    parenthesizeAbove level text
+        | precedence > level = "(" <> text <> ")"
+        | otherwise = text
