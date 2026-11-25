@@ -57,7 +57,8 @@ leAntisym ZleN ZleN = Refl
 leAntisym (SleS p) (SleS q) = _
 
 -- A decision: the equality of different constructors has no value, so its
--- negation is an empty case.
+-- negation is an empty case. The step case matches on the recursive call,
+-- and its negation matches on Refl.
 data Dec p where
     Yes :: p -> Dec p
     No :: (p -> Void) -> Dec p
@@ -66,6 +67,4 @@ decEqNat :: foreach (m :: Nat) -> foreach (n :: Nat) -> Dec (m :~: n)
 decEqNat Zero Zero = Yes Refl
 decEqNat Zero (Succ n) = _
 decEqNat (Succ m) Zero = No (\case {})
-decEqNat (Succ m) (Succ n) = case decEqNat m n of
-    Yes Refl -> Yes Refl
-    No different -> No (\Refl -> different Refl)
+decEqNat (Succ m) (Succ n) = _
