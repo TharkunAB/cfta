@@ -1,7 +1,10 @@
 # Dependent tree automata
 
-Status: research design, 2026-11-25. The core of index terms and normal forms
-is in `Data.CFTA.Gen.Synthesis.Dependent`. The automaton is not implemented.
+Status: 2026-11-25. `Data.CFTA.Gen.Synthesis.Dependent` has the core of
+index terms and normal forms, and the search for equality goals
+(`derivations`, `candidates`). The example `cfta-proof-search` runs it on
+holes from HaskLib and PLFH. Goals of other indexed types and the GHC host
+are not implemented.
 The working name is Π tree automata, PiTA for short (see
 [Decisions](#decisions)).
 
@@ -142,29 +145,49 @@ each value of that argument.
    side of the conclusion against the subterms of the goal's sides, as the
    triggers of E-matching in an SMT solver do. The construction checks each
    match: the normal form of `B σ` must be the goal type.
-2. **The index universe.** A binder that matching does not determine, such
-   as the middle term of `trans`, takes the index terms of its type from a
-   bounded universe: the variables in scope, the subterms of the goal, and
-   the sides of the lemma instances found so far.
+2. **Rewrites.** For an equality goal, the middle term of `trans` is a side
+   of the goal with one subterm replaced by the other side of an equation
+   that matches it, in normal form. So the middle terms come from the
+   equations, not from a guess.
+
+A use of an equation needs a binding for each of its dependent parameters.
+The search for equality goals leaves out an equation whose dependent
+parameters matching does not determine.
+
+Each binding must have the type of its parameter. The types come from the
+schemes of the constructors and functions and from the types of the
+variables in scope. A use unifies the declared types of all its parameters
+with the types of their bindings. Without this check the right side `m` of
+`plusZero` matches every term, also a list. A binding of unknown type
+passes, because GHC checks each candidate.
 
 ### Equality goals
 
-An equality state has the type `l :~: r`. Its transitions:
+An equality state is the pair `(l, r)` of the sides of `l :~: r`, in normal
+form. Its transitions:
 
 | Transition | Children | Condition |
 | --- | --- | --- |
-| `refl` | none | `l` and `r` have one normal form |
-| a lemma instance `L σ` | the index states of `σ` | the instance concludes `l :~: r` |
-| `sym` | `r :~: l` | |
-| `trans` | `l :~: m`, `m :~: r` | `m` is in the index universe |
-| `cong f i` | `li :~: ri` | `l` and `r` have the head `f` and differ only at argument `i` |
-| the induction hypothesis | the index states of the smaller arguments | the `foreach` arguments decrease structurally |
+| `Refl` | none | `l` and `r` are equal; then no other transition |
+| a use of a lemma, a hypothesis, or the induction hypothesis | the proofs of its ordinary parameters | the use concludes `l :~: r` forward, or `r :~: l` (then it stands for `sym`) |
+| `Trans` | `(l, m)` and `(m, r)` | `m` is a rewrite of `l` or of `r`, and no larger than the larger side plus a slack |
+| `Cong` | `(li, ri)` for each argument `i` where they differ | `l` and `r` have one head: a constructor or a stuck call |
+
+`sym` stands only at the leaves, as the backward use of an equation. The
+induction hypothesis is a call of the enclosing definition whose dependent
+arguments decrease lexicographically: some argument is a strict subterm of
+the clause's argument, and each argument before it is the clause's
+argument. So `plusComm m k` is one in `plusComm m (Succ k) = _`, and
+`lengthReverseOnto xs (x : acc)` is one in `lengthReverseOnto (x : xs) acc
+= _`.
 
 The construction starts at the goal state and adds the states that the
-transitions need, size by size. This is congruence closure with a proof for
-each equality: the shortest term of the goal state is the shortest proof,
-by tree size. Flatt et al. minimize DAG size instead. The cfta e-graph has
-no explanations, so the automaton gives the proofs as its terms.
+transitions name, breadth first, up to a limit. The table is an explicit
+cfta automaton with cycles, and `termsByCost` of cfta lists its terms by
+size, smallest first. This is congruence closure with a proof for each
+equality: the first term of the goal state is the smallest proof by tree
+size. Flatt et al. minimize DAG size instead. The cfta e-graph has no
+explanations, so the automaton gives the proofs as its terms.
 
 ### What the automaton does not decide
 
@@ -177,12 +200,8 @@ The automaton over-approximates the fits:
   the same term.
 
 So the goal state gives a stream of candidates, smallest first, and the host
-checks each one, as mode (b) of `cfta-ghc` does. The stream leaves out a
-leaf whose result type is a bare type variable. It keeps a call of the
-definition that holds the hole only as an induction hypothesis: each
-`foreach` argument in a decreasing position must be a variable that a
-pattern of the clause binds inside the matching parameter, as the `m` of
-`Succ m`.
+checks each one, as mode (b) of `cfta-ghc` does. The stream keeps a call of
+the definition that holds the hole only as an induction hypothesis.
 
 ## Relation to the existing modes
 
@@ -204,29 +223,44 @@ core. Then it checks the candidates in `TcM`.
 
 ## Output
 
-The automaton gives derivations: lemma instances, directions, and
-congruence positions. A separate step writes a derivation as a Haskell
-expression that can replace the hole, with the names in the hole's scope.
-The corpus has several forms for one derivation: `trans p q`,
-`cong @(plus m) p`, `cong Succ p` (PLFH's visible `cong`), `congSucc p`,
-`case p of Refl -> e`, and `rewrite p e`. The writer uses the forms whose
-names are in scope, and GHC checks each candidate.
+The automaton gives derivations: uses with their arguments and directions,
+`Trans`, and `Cong` with positions. A separate step writes a derivation as
+a Haskell expression that can replace the hole. The corpus has several forms
+for one derivation: `trans p q`, `cong @(plus m) p`, `cong Succ p` (PLFH's
+visible `cong`), `congSucc p`, `case p of Refl -> e`, and `rewrite p e`.
+
+The writer uses two forms, which need only `Refl` in scope:
+
+- One forward use is the call itself, as `lengthZip xs ys`.
+- Another derivation is a chain of matches on its uses, each once:
+  `case plusSucc m k of Refl -> case plusComm m k of Refl -> Refl`. The
+  matches give GHC the equations as givens, and GHC's solver closes the goal
+  by rewriting. So `trans`, `sym`, and `Cong` do not appear in the text.
+
+A derivation whose uses include all the uses of an earlier candidate is not
+a candidate: the earlier candidate proves the goal with fewer equations.
+The example `cfta-proof-search` finds the corpus proof first for each of
+its holes. For the rearrangement `plus (plus m n) (plus p q) :~: plus (plus
+m (plus n p)) q` it finds two uses of `plusAssoc`, where PLFH uses three.
 
 ## Plan
 
 Each step is one change that can be reviewed:
 
-1. The core in `cfta-generator`, without GHC: index terms, normal forms with
-   closed-family semantics and golden cases, telescopes, and an independent
-   checker of derivations.
-2. The automaton for equality goals, as an interned cfta automaton with the
-   enumerator of cfta. Examples from the step cases of HaskLib and PLFH.
-3. Goals of indexed types other than equality (`Vec a n`, `Fin n`).
-4. The GHC host, after the fork's typed-hole fixes land.
+1. Done. The core in `cfta-generator`, without GHC: index terms, normal
+   forms with closed-family semantics, matching, and telescopes.
+2. Done. The automaton for equality goals, with typed bindings and the
+   induction hypothesis. The example `cfta-proof-search` checks each
+   derivation with a checker of its own.
+3. Case splits: a candidate for `plusComm m n = _` that matches on a
+   `foreach` argument and proves each branch, with the induction hypothesis
+   of the branch.
+4. Goals of indexed types other than equality (`Vec a n`, `Fin n`).
+5. The GHC host, after the fork's typed-hole fixes land.
 
-A checker that uses the same normal forms as the automaton tests only the
-bookkeeping of the automaton. The normal forms get their own golden cases,
-and in step 4 the same cases run against GHC.
+The checker of the example uses the same normal forms as the automaton, so
+it tests only the bookkeeping of the automaton. In step 5 GHC checks the
+candidates and the normal forms.
 
 ## Decisions
 
