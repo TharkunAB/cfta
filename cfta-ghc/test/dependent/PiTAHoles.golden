@@ -1,26 +1,25 @@
 Found hole: _ :: size (zip xs1 ys) :~: minSize (size xs1) (size ys)
         lengthZip xs ys
 
-Found hole: _ :: Succ (plus m6 n5) :~: plus n5 (Succ m6)
+Found hole: _ :: Succ (plus m7 n5) :~: plus n5 (Succ m7)
         case ih of Refl -> case plusSucc n m of Refl -> Refl
         trans (cong @'Succ ih) (sym (plusSucc n m))
 
-Found hole: _ :: plus m5 Zero :~: m5
+Found hole: _ :: plus m6 Zero :~: m6
         plusZeroR' m
         plusZeroL m
         plusZeroLoop m
 
-Found hole: _ :: minSize m4 Zero :~: Zero
+Found hole: _ :: minSize m5 Zero :~: Zero
         case m of { Zero -> Refl; Succ m' -> Refl }
 
-Found hole: _ :: Succ (plus m2 Zero) :~: Succ m2
+Found hole: _ :: Succ (plus m3 Zero) :~: Succ m3
         plusZeroL (Succ m)
         plusZeroLoop (Succ m)
         plusZeroR (Succ m)
         case plusZeroL m of Refl -> Refl
         cong @'Succ (plusZeroL m)
         case plusZeroLoop m of Refl -> Refl
-        (Some hole fits suppressed; use -fmax-valid-hole-fits=N or -fno-max-valid-hole-fits)
 
 Found hole: _ :: LE (Succ n4) (Succ n4)
         SleS (leRefl n)
@@ -28,12 +27,12 @@ Found hole: _ :: LE (Succ n4) (Succ n4)
 Found hole: _ :: Vec a (plus n3 Zero)
         case plusZeroL n of Refl -> v
 
-Found hole: _ :: plus m3 Zero :~: m3
+Found hole: _ :: plus m4 Zero :~: m4
         plusZeroR m
         plusZeroR' m
-        plusZeroL m :: plus m3 Zero :~: m3
+        plusZeroL m :: plus m4 Zero :~: m4
 
-Found hole: _ :: Succ m7 :~: Succ n6
+Found hole: _ :: Succ m8 :~: Succ n6
         case leAntisym p q of Refl -> Refl
         cong @'Succ (leAntisym p q)
         congSucc (leAntisym p q)
@@ -42,7 +41,7 @@ Found hole: _ :: Succ m7 :~: Succ n6
 Found hole: _ :: Dec (Zero :~: Succ n1)
         No (\case {})
 
-Found hole: _ :: Dec (Succ m1 :~: Succ n2)
+Found hole: _ :: Dec (Succ m2 :~: Succ n2)
         case decEqNat m n of { Yes r1 -> Yes (case r1 of Refl -> Refl); No r1 -> No (\Refl -> r1 Refl) }
         case decEqNat m n of { Yes r1 -> Yes (cong @'Succ r1); No r1 -> No (\Refl -> r1 Refl) }
         case decEqNat m n of { Yes r1 -> (case r1 of Refl -> Yes Refl); No r1 -> No (\Refl -> r1 Refl) }
@@ -53,4 +52,13 @@ Found hole: _ :: Dec (Succ m1 :~: Succ n2)
 Found hole: _ :: (_ : (xs ++ '[])) :~: (_ : xs)
         case appendNilR xs of Refl -> Refl
         cong (appendNilR xs) :: (_ : (xs ++ '[])) :~: (_ : xs)
+
+Found hole: _ :: Succ (minSize m1 m1) :~: Succ m1
+        case minSizeSelf m of Refl -> Refl
+        cong @'Succ (minSizeSelf m)
+        case minSizeSelf' m of Refl -> Refl
+        cong @'Succ (minSizeSelf' m)
+        congSucc (minSizeSelf m)
+        congSucc (minSizeSelf' m)
+        (Some hole fits suppressed; use -fmax-valid-hole-fits=N or -fno-max-valid-hole-fits)
 

@@ -81,3 +81,17 @@ decEqNat (Succ m) (Succ n) = _
 appendNilR :: forall a. foreach (xs :: [a]) -> (xs ++ '[]) :~: xs
 appendNilR [] = Refl
 appendNilR (_ : xs) = _
+
+-- Mutual recursion: minSizeSelf' calls minSizeSelf with its own argument, so
+-- a call of it on a field of the clause's argument is smaller, and it is a
+-- fit. minSizeUp calls minSizeSelf with a larger argument, so a call of it
+-- loops, and it is not a fit.
+minSizeSelf :: foreach (m :: Nat) -> minSize m m :~: m
+minSizeSelf Zero = Refl
+minSizeSelf (Succ m) = _
+
+minSizeSelf' :: foreach (m :: Nat) -> minSize m m :~: m
+minSizeSelf' m = minSizeSelf m
+
+minSizeUp :: foreach (m :: Nat) -> minSize m m :~: m
+minSizeUp m = case minSizeSelf (Succ m) of Refl -> Refl
