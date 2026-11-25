@@ -1,10 +1,12 @@
 # Dependent tree automata
 
 Status: 2026-11-25. `Data.CFTA.Gen.Synthesis.Dependent` has the core of
-index terms and normal forms, the search for equality goals (`search`,
-`candidates`), and case splits for whole proofs by induction (`splits`).
-The example `cfta-proof-search` runs it on holes from HaskLib and PLFH.
-Goals of other indexed types and the GHC host are not implemented.
+index terms and normal forms, the search for equality goals and for goals
+of relations and vectors (`search`, `candidates`), and case splits for whole
+proofs by induction, also on evidence (`splits`). The example
+`cfta-proof-search` runs it on holes from HaskLib and PLFH. Transport at
+goals that are not equalities, indices that only an argument fixes, and the
+GHC host are not implemented.
 The working name is Π tree automata, PiTA for short (see
 [Decisions](#decisions)).
 
@@ -201,6 +203,45 @@ proof with the fewest uses, counted in a tree. Flatt et al. minimize DAG
 size instead. The cfta e-graph has no explanations, so the automaton gives
 the proofs as its terms.
 
+### Goals of other types
+
+A state of a type that is not an equality, as `LE ('Succ m) ('Succ n)` or
+`Vec a ('Succ n)`, has a transition for each variable of the scope with the
+type, and for each use of a component (a constructor, a function, or a
+lemma) or of the induction hypothesis whose result type is the type. A call
+in a result type, as the `plus m n` of `vappend :: Vec a m -> Vec a n ->
+Vec a (plus m n)`, binds nothing in the match; the ordinary parameters then
+bind the rest from variables of the scope, and the normal form of the result
+must be the goal. Such a derivation is written as an application, with its
+arguments in the order of the parameters: `SleS (plusMonoR n pq)`,
+`VCons x (replicateV n x)`.
+
+The variables of a problem's scope are terms. An index variable of a type
+that is not a term, as the `m` of `leTrans :: LE m n -> LE n p -> LE m p`,
+is not one of them, so a split cannot match on it.
+
+A split can match on a value of a relation, as `pmn :: LE m n`, and on an
+index variable that a constructor of the goal's type fixes, as the `n` of
+`leRefl :: foreach (n :: Nat) -> LE n n`. The constructor's result unifies
+with the variable's type, with the index variables of the types flexible.
+A clash drops the branch as impossible, and the unifier refines the goal,
+the scope, and the clause arguments of the branch. A branch can split again,
+two levels deep:
+
+    case pmn of { ZleN -> ZleN; SleS pmn' -> (case pnp of { SleS pnp' -> SleS (leTrans pmn' pnp') }) }
+
+The clause arguments of the induction hypothesis cover every parameter. A
+call can pass a variable of the scope that is the clause's ordinary argument
+or inside it, as `leTrans pmn' pnp'` above. The definition that holds the
+hole is only the induction hypothesis, not an ordinary component.
+
+For a proof, each inhabitant of the goal is as good as another. For a
+program of an indexed type the type does not fix the meaning: the second
+split of `vappend` is `... VCons x (vappend xs' (VCons x ys'))`, which has
+the type but repeats `x`. The first candidate is the right one, and a rule
+as Hectare's, that a program uses each argument once, would remove such
+candidates.
+
 ### What the automaton does not decide
 
 The automaton over-approximates the fits:
@@ -284,8 +325,14 @@ Each step is one change that can be reviewed:
 3. Done. Case splits: a candidate for `plusComm m n = _` that matches on a
    `foreach` argument and proves each branch, with the induction hypothesis
    of the branch.
-4. Goals of indexed types other than equality (`Vec a n`, `Fin n`).
-5. The GHC host, after the fork's typed-hole fixes land.
+4. Partly done. Goals of relations and vectors: component applications,
+   splits on evidence with refined indices, and the induction hypothesis on
+   ordinary arguments. Left: transport at a goal that is not an equality
+   (`case plusZero n of Refl -> v`), an index that only an argument fixes
+   (`vappend (VCons x VNil) ys` at `Vec a ('Succ n)`), and the rule that a
+   program uses each argument once.
+5. The GHC host, after the fork's typed-hole fixes land. The fork's Wave 6B
+   fixes the valid hole fits for dependent goals (`524ac38a48`).
 
 The checker of the example uses the same normal forms as the automaton, so
 it tests only the bookkeeping of the automaton. In step 5 GHC checks the
