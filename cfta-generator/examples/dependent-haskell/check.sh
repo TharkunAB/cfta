@@ -14,7 +14,7 @@ dh=$HOME/Code/ghc/docs/dependent-haskell
 out=$(mktemp -d)
 trap 'rm -rf "$out"' EXIT
 status=0
-for module in PitaCandidates SplitPlusZero SplitPlusCommM SplitPlusCommN SplitLists SplitPlusAssoc PlfhInduction PlfhSplits EvidenceTargets; do
+for module in PitaCandidates SplitPlusZero SplitPlusCommM SplitPlusCommN SplitLists SplitPlusAssoc PlfhInduction PlfhSplits EvidenceTargets EvidenceSplits; do
     if "$ghc" -O0 -c --make -no-link -i"$here" -i"$dh/hasklib" -i"$dh/examples/open-evaluation" \
         -outputdir "$out" -package ghc-experimental -package ghc-internal -XGHC2024 \
         "$here/$module.hs" > "$out/$module.log" 2>&1; then

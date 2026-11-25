@@ -126,7 +126,7 @@ schemes =
 
 -- | The constructors of the data types.
 datatypes :: Map.Map Name [Name]
-datatypes = Map.fromList [("Nat", ["Zero", "Succ"]), ("[]", ["[]", ":"])]
+datatypes = Map.fromList [("Nat", ["Zero", "Succ"]), ("[]", ["[]", ":"]), ("LE", ["ZleN", "SleS"]), ("Vec", ["VNil", "VCons"])]
 
 -- | Variables of type Nat.
 nats :: [Name] -> [(Name, Type)]
@@ -486,19 +486,35 @@ indexedClause :: Component -> [Index] -> [(Name, Type)] -> Expect -> Hole
 indexedClause definition arguments scope =
     indexedHole (renderClause definition arguments) scope (Just (definition, arguments)) goal
   where
-    parameters = [name | Foreach name _ <- componentParameters definition]
-    goal = substituteType (Substitution (Map.fromList (zip parameters arguments)) Map.empty) (componentResult definition)
+    bindings = [(name, argument) | (Foreach name _, argument) <- zip (componentParameters definition) arguments]
+    goal = substituteType (Substitution (Map.fromList bindings) Map.empty) (componentResult definition)
+
+leTrans :: Component
+leTrans =
+    Component
+        "leTrans"
+        ["m", "n", "p"]
+        [Argument (le (var "m") (var "n")), Argument (le (var "n") (var "p"))]
+        (le (var "m") (var "p"))
+
+vappend :: Component
+vappend =
+    Component
+        "vappend"
+        ["a", "m", "n"]
+        [Argument (vec elementType (var "m")), Argument (vec elementType (var "n"))]
+        (vec elementType (plus (var "m") (var "n")))
 
 indexedHoles :: [Hole]
 indexedHoles =
     [ indexedHole "oneLeTwo = _" [] Nothing (le (suc zero) (suc (suc zero))) (First "SleS ZleN")
     , indexedClause leRefl [zero] [] (First "ZleN")
     , indexedClause leRefl [suc (var "n")] (nats ["n"]) (First "SleS (leRefl n)")
-    , indexedClause plusMonoR [zero] (nats ["p", "q"] <> [("pq", le (var "p") (var "q"))]) (First "pq")
+    , indexedClause plusMonoR [zero, var "pq"] [("pq", le (var "p") (var "q"))] (First "pq")
     , indexedClause
         plusMonoR
-        [suc (var "n")]
-        (nats ["n", "p", "q"] <> [("pq", le (var "p") (var "q"))])
+        [suc (var "n"), var "pq"]
+        (nats ["n"] <> [("pq", le (var "p") (var "q"))])
         (First "SleS (plusMonoR n pq)")
     , indexedHole
         "twoOf x = _"
@@ -508,17 +524,42 @@ indexedHoles =
         (First "VCons x (VCons x VNil)")
     , indexedHole
         "appendBoth xs ys = _"
-        (nats ["m", "n"] <> [("xs", vec elementType (var "m")), ("ys", vec elementType (var "n"))])
+        [("xs", vec elementType (var "m")), ("ys", vec elementType (var "n"))]
         Nothing
         (vec elementType (plus (var "m") (var "n")))
         (First "vappend xs ys")
     , indexedHole
         "consFront x ys = _"
-        (nats ["n"] <> [("x", elementType), ("ys", vec elementType (var "n"))])
+        [("x", elementType), ("ys", vec elementType (var "n"))]
         Nothing
         (vec elementType (suc (var "n")))
         (First "VCons x ys")
-    , indexedClause replicateV [suc (var "n")] (nats ["n"] <> [("x", elementType)]) (First "VCons x (replicateV n x)")
+    , indexedClause
+        replicateV
+        [suc (var "n"), var "x"]
+        (nats ["n"] <> [("x", elementType)])
+        (First "VCons x (replicateV n x)")
+    , indexedClause leRefl [var "n"] (nats ["n"]) (FirstSplit "case n of { Zero -> ZleN; Succ n' -> SleS (leRefl n') }")
+    , indexedClause
+        plusMonoR
+        [var "n", var "pq"]
+        (nats ["n"] <> [("pq", le (var "p") (var "q"))])
+        (FirstSplit "case n of { Zero -> pq; Succ n' -> SleS (plusMonoR n' pq) }")
+    , indexedClause
+        leTrans
+        [var "pmn", var "pnp"]
+        [("pmn", le (var "m") (var "n")), ("pnp", le (var "n") (var "p"))]
+        (FirstSplit "case pmn of { ZleN -> ZleN; SleS pmn' -> (case pnp of { SleS pnp' -> SleS (leTrans pmn' pnp') }) }")
+    , indexedClause
+        vappend
+        [var "xs", var "ys"]
+        [("xs", vec elementType (var "m")), ("ys", vec elementType (var "n"))]
+        (FirstSplit "case xs of { VNil -> ys; VCons x xs' -> VCons x (vappend xs' ys) }")
+    , indexedClause
+        replicateV
+        [var "n", var "x"]
+        (nats ["n"] <> [("x", elementType)])
+        (FirstSplit "case n of { Zero -> VNil; Succ n' -> VCons x (replicateV n' x) }")
     ]
 
 -- | A goal without a proof from the lemmas: the search must end without a candidate.
