@@ -6,9 +6,9 @@ of relations and vectors (`search`, `candidates`), and case splits for whole
 proofs by induction, also on evidence (`splits`). The example
 `cfta-proof-search` runs it on holes from HaskLib and PLFH. The plugin
 `Data.CFTA.GHC.Dependent` of `cfta-ghc` gives its candidates as fits for the
-typed holes of the fork (see [The GHC host](#the-ghc-host)). Indices that
-only an argument fixes are not implemented, and the plugin does not yet
-check its candidates in GHC.
+typed holes of the fork, and GHC checks each candidate (see [The GHC
+host](#the-ghc-host)). Indices that only an argument fixes are not
+implemented.
 The working name is Π tree automata, PiTA for short (see
 [Decisions](#decisions)).
 
@@ -339,9 +339,14 @@ only with the fork (GHC 10.1), and it works on `_build/current`:
 ```
 
 For each hole, the plugin translates the hole to a `Problem`, runs
-`candidates`, and runs `splits` when `candidates` finds nothing. It gives
-the texts as fits before GHC's own fits. A hole that does not translate gets
-GHC's fits only.
+`candidates`, and runs `splits` when `candidates` finds nothing. It checks
+each text in GHC, as GHC's own hole fits check an identifier: it parses the
+text, renames it with the local variables of the hole in scope, checks it
+against the hole's type, and solves the wanteds under the hole's
+implications. It gives the texts that GHC accepts as fits, before GHC's own
+fits. A hole that does not translate gets GHC's fits only. A derivation has
+two forms, the case chain and the term form, so that a form that GHC rejects
+leaves the other one.
 
 | Part of the problem | From GHC |
 | --- | --- |
@@ -361,21 +366,22 @@ rejects the plugin (entry 6 of `pita-notes.md`). So the dependencies must
 compile without the plugin, and the module with the holes cannot define the
 functions of its proofs.
 
-`cfta-ghc/test/dependent/check.sh` typechecks `PiTAHoles.hs` with the
-plugin. It compares the fits with `PiTAHoles.golden`, and it typechecks the
-module with the first fit of each hole in its place. Each hole of the module
-gets a correct first fit: a lemma of HaskLib (`lengthZip xs ys`), a step
-case with its hypothesis, a proof by induction with a split, a clause with
-the induction hypothesis, a constructor of a relation (`SleS (leRefl n)`),
-and a transport (`case plusZeroR n of Refl -> v`).
+`cfta-ghc/test/dependent/check.sh` typechecks the hole modules with the
+plugin. It compares the fits with a golden file for each module, and it
+typechecks each module with the first fit of each hole in its place. Each
+hole of `PiTAHoles.hs` gets a correct first fit: a lemma of HaskLib
+(`lengthZip xs ys`), a step case with its hypothesis, a proof by induction
+with a split, a clause with the induction hypothesis, a constructor of a
+relation (`SleS (leRefl n)`), and a transport (`case plusZeroR n of Refl ->
+v`). In `PiTANoRefl.hs`, `Refl` is not in scope, so that GHC rejects the
+case chain of the step case of PLFH's `foldrPlusSeed`, and the plugin gives
+its term form.
 
 Not yet done:
 
-* The plugin does not check the candidates in `TcM`. The search's normal
-  forms decide them, and GHC can reject a candidate that the search accepts
-  (the case chain of PLFH's `foldrPlusSeed`, see Output). The core must then
-  give its forms as alternatives, and the plugin keeps the first form that
-  GHC accepts.
+* A split is one text, with the first candidate of each branch. When GHC
+  rejects a branch, the plugin loses the split. The core must give the
+  candidates of each branch as alternatives.
 * A definition of the same module that depends on the definition that holds
   the hole is a component, and a candidate that uses it typechecks and
   loops.
@@ -401,9 +407,9 @@ Each step is one change that can be reviewed:
    hypothesis on ordinary arguments. Left: an index that only an argument
    fixes (`vappend (VCons x VNil) ys` at `Vec a ('Succ n)`), and the rule
    that a program uses each argument once.
-5. Partly done. The GHC host: the plugin `Data.CFTA.GHC.Dependent` (see The
-   GHC host). Left: checking the candidates in `TcM`, with the forms of a
-   derivation as alternatives.
+5. Partly done. The GHC host: the plugin `Data.CFTA.GHC.Dependent`, which
+   checks its candidates in GHC (see The GHC host). Left: the alternatives
+   of the branches of a split, and circular same-module components.
 
 The checker of the example uses the same normal forms as the automaton, so
 it tests only the bookkeeping of the automaton. The plugin's check

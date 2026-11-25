@@ -1,4 +1,5 @@
 {-# LANGUAGE OverloadedStrings #-}
+{-# LANGUAGE ScopedTypeVariables #-}
 
 {- | A typed-hole plugin for the Dependent Haskell fork of GHC: proofs and
 programs for holes with dependent types, from the proof search of
@@ -26,6 +27,7 @@ module Data.CFTA.GHC.Dependent (
 ) where
 
 import Control.Applicative ((<|>))
+import Control.Exception (SomeException, try)
 import Control.Monad (guard, when)
 import Control.Monad.IO.Class (liftIO)
 import Data.List (isPrefixOf)
@@ -70,21 +72,44 @@ import GHC.Core.TyCon (
     tyConResKind,
  )
 import GHC.Core.Type (coreView, filterOutInvisibleTypes, tyConsOfType, typeKind)
+import GHC.Data.Bag (bagToList, listToBag, mapBag, unitBag)
+import GHC.Driver.Env (runHsc)
+import GHC.Driver.Main (hscParseExpr)
 import GHC.Hs (GhcRn, HsConDetails (InfixCon, PrefixCon), HsMatchContext (FunRhs, mc_fun), LPat, Match (..), Pat (..))
 import GHC.Plugins (CommandLineOption, Plugin (..), defaultPlugin, purePlugin)
+import GHC.Rename.Expr (rnLExpr)
 import GHC.Tc.Errors.Hole.FitTypes (HoleFit (RawHoleFit), HoleFitCandidate (..), TypedHole (..))
 import GHC.Tc.Errors.Hole.Plugin (HoleFitPlugin (..), HoleFitPluginR (..))
+import GHC.Tc.Gen.Expr (tcCheckMonoExpr)
+import GHC.Tc.Solver (simplifyTopWanteds)
+import GHC.Tc.Solver.Monad (runTcSEarlyAbort)
 import GHC.Tc.Types (TcTyThing (AGlobal, ATcId, tct_id))
 import GHC.Tc.Types.BasicTypes (TcBinder (TcIdBndr))
-import GHC.Tc.Types.Constraint (Hole (..))
+import GHC.Tc.Types.Constraint (Hole (..), Implication (..), addSimples, isSolvedWC, mkImplicWC, mkNonCanonical)
 import GHC.Tc.Types.CtLoc (ctLocEnv, ctl_bndrs, ctl_ctxt)
 import GHC.Tc.Types.ErrCtxt (HsCtxt (MatchInCtxt))
-import GHC.Tc.Utils.Env (tcLookup)
-import GHC.Tc.Utils.Monad (TcM, liftZonkM, newTcRef, readTcRef, tryTc, writeTcRef)
+import GHC.Tc.Utils.Env (tcExtendIdEnv, tcLookup)
+import GHC.Tc.Utils.Monad (
+    TcM,
+    captureConstraints,
+    getLocalRdrEnv,
+    getTcLevel,
+    getTopEnv,
+    liftZonkM,
+    newTcEvBinds,
+    newTcRef,
+    readTcRef,
+    setLocalRdrEnv,
+    setTcLevel,
+    tryTc,
+    writeTcRef,
+ )
+import GHC.Tc.Utils.TcMType (cloneWantedCtEv)
 import GHC.Tc.Zonk.TcType (zonkTcType)
-import GHC.Types.Id (idType)
+import GHC.Types.Error (errorsFound)
+import GHC.Types.Id (Id, idName, idType)
 import GHC.Types.Name (Name, NamedThing, getOccString)
-import GHC.Types.Name.Reader (greName)
+import GHC.Types.Name.Reader (extendLocalRdrEnvList, greName)
 import GHC.Types.SrcLoc (unLoc)
 import GHC.Types.TyThing (TyThing (AConLike, AnId))
 import GHC.Types.Unique (getKey, getUnique)
@@ -133,9 +158,10 @@ holeFits options =
         , hfPluginStop = const (pure ())
         }
 
-{- | The proofs of a hole: at most the given number. The case splits come
-only when the search finds no proof without one, because a lemma that
-proves the goal also proves each branch.
+{- | The proofs of a hole: at most the given number, each one that GHC
+accepts (see Note [Checking candidates]). The case splits come only when the
+search finds no proof without one, because a lemma that proves the goal also
+proves each branch.
 -}
 proofs :: Options -> [HoleFitCandidate] -> TypedHole -> TcM [Text]
 proofs options candidates hole = case th_hole hole of
@@ -166,17 +192,71 @@ proofs options candidates hole = case th_hole hole of
             Just problem' ->
                 let found = Dependent.search defaultLimits problem'
                  in show problem' <> "\nPiTA: " <> show (Dependent.searchStates found) <> " states"
-        pure $ case problem of
-            Nothing -> []
-            Just problem' -> take (optionFits options) $ case Dependent.candidates defaultLimits problem' of
-                [] -> Dependent.splits defaultLimits problem'
-                direct -> direct
+        case problem of
+            Nothing -> pure []
+            Just problem' ->
+                firstAccepted (optionFits options) (logged (accepts hole identifiers goal)) $
+                    case Dependent.candidates defaultLimits problem' of
+                        [] -> Dependent.splits defaultLimits problem'
+                        direct -> direct
   where
+    logged check text' = do
+        accepted <- check text'
+        when (optionDebug options && not accepted) . liftIO . hPutStrLn stderr $
+            "PiTA: GHC rejects " <> Text.unpack text'
+        pure accepted
     zonked identifier = (,) (nameOf identifier) <$> liftZonkM (zonkTcType (idType identifier))
     clause :: Match GhcRn body -> Maybe (Text, [LPat GhcRn])
     clause match = case m_ctxt match of
         FunRhs{mc_fun = function} -> Just (nameOf (unLoc function), unLoc (m_pats match))
         _ -> Nothing
+
+-- | The first texts that a check accepts: at most the given number.
+firstAccepted :: Int -> (Text -> TcM Bool) -> [Text] -> TcM [Text]
+firstAccepted count check texts = case texts of
+    text' : rest
+        | count > 0 -> do
+            accepted <- check text'
+            if accepted
+                then (text' :) <$> firstAccepted (count - 1) check rest
+                else firstAccepted count check rest
+    _ -> pure []
+
+{- Note [Checking candidates]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+The search decides a candidate with its own normal forms, and GHC can reject
+a candidate that the search accepts: GHC orients a given between two stuck
+calls in one direction, so that the case chain of PLFH's foldrPlusSeed does
+not typecheck, and its term form does. So the plugin checks each candidate
+as GHC's own hole fits check an identifier (tcCheckHoleFit): it parses the
+text, renames it with the local variables of the hole in scope, checks it
+against the hole's type, and solves the wanteds under the hole's
+implications. A candidate with an error or an unsolved wanted is not a fit.
+-}
+
+{- | Whether GHC accepts a text in place of the hole, with the given local
+variables in scope. See Note [Checking candidates].
+-}
+accepts :: TypedHole -> [Id] -> Type -> Text -> TcM Bool
+accepts hole locals goal source = do
+    environment <- getTopEnv
+    parsed <- liftIO (try (runHsc environment (hscParseExpr (Text.unpack source))))
+    case parsed of
+        Left (_ :: SomeException) -> pure False
+        Right expression -> do
+            (remaining, messages) <- tryTc $ do
+                names <- getLocalRdrEnv
+                (renamed, _) <- setLocalRdrEnv (extendLocalRdrEnvList names (map idName locals)) (rnLExpr expression)
+                level <- case th_implics hole of
+                    innermost : _ -> pure (ic_tclvl innermost)
+                    [] -> getTcLevel
+                (_, wanteds) <- setTcLevel level . captureConstraints . tcExtendIdEnv locals $ tcCheckMonoExpr renamed goal
+                relevants <- traverse cloneWantedCtEv (bagToList (th_relevant_cts hole))
+                binds <- newTcEvBinds
+                let wrap constraints implication = mkImplicWC (unitBag implication{ic_wanted = constraints, ic_binds = binds})
+                    wrapped = foldl wrap (addSimples wanteds (mapBag mkNonCanonical (listToBag relevants))) (th_implics hole)
+                runTcSEarlyAbort (simplifyTopWanteds wrapped)
+            pure (not (errorsFound messages) && maybe False isSolvedWC remaining)
 
 -- | The name and the type of a candidate of GHC's hole fits.
 lookupCandidate :: HoleFitCandidate -> TcM (Maybe (Text, Type))
