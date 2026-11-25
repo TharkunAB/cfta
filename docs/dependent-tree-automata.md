@@ -1,10 +1,10 @@
 # Dependent tree automata
 
 Status: 2026-11-25. `Data.CFTA.Gen.Synthesis.Dependent` has the core of
-index terms and normal forms, and the search for equality goals
-(`derivations`, `candidates`). The example `cfta-proof-search` runs it on
-holes from HaskLib and PLFH. Goals of other indexed types and the GHC host
-are not implemented.
+index terms and normal forms, the search for equality goals (`search`,
+`candidates`), and case splits for whole proofs by induction (`splits`).
+The example `cfta-proof-search` runs it on holes from HaskLib and PLFH.
+Goals of other indexed types and the GHC host are not implemented.
 The working name is Π tree automata, PiTA for short (see
 [Decisions](#decisions)).
 
@@ -239,6 +239,22 @@ The writer uses two forms, which need only `Refl` in scope:
 
 A derivation whose uses include all the uses of an earlier candidate is not
 a candidate: the earlier candidate proves the goal with fewer equations.
+
+A hole that holds a whole proof by induction, as `plusComm m n = _`, gets
+split candidates. The search matches on a variable that blocks a call of the
+goal and searches each branch on its own, with the constructor in the
+clause arguments of the induction hypothesis:
+
+    case n of { Zero -> plusZero m; Succ n' -> (case plusSucc m n' of Refl -> case plusComm m n' of Refl -> Refl) }
+
+A split is a candidate when each branch has one. Splits go one level deep.
+
+The first candidates and splits of the example compile on compiler
+`844f309834` of the fork at `-O0`, as the bodies of their definitions, and a
+candidate without `plusSucc` in the step case of `plusComm` does not. At
+`-O2` the fork rejects a proof that uses the equations of `++` while its
+rewrite rules are on (GHC-83605), as for any proof; HaskLib turns the rules
+off in such a module.
 The example `cfta-proof-search` finds the corpus proof first for each of
 its holes. For the rearrangement `plus (plus m n) (plus p q) :~: plus (plus
 m (plus n p)) q` it finds two uses of `plusAssoc`, where PLFH uses three.
@@ -252,7 +268,7 @@ Each step is one change that can be reviewed:
 2. Done. The automaton for equality goals, with typed bindings and the
    induction hypothesis. The example `cfta-proof-search` checks each
    derivation with a checker of its own.
-3. Case splits: a candidate for `plusComm m n = _` that matches on a
+3. Done. Case splits: a candidate for `plusComm m n = _` that matches on a
    `foreach` argument and proves each branch, with the induction hypothesis
    of the branch.
 4. Goals of indexed types other than equality (`Vec a n`, `Fin n`).
