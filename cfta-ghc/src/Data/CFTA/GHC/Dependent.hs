@@ -827,6 +827,16 @@ indexOf named typ = case typ of
             ICon (nameOf dataCon) <$> traverse (indexOf named) (filterOutInvisibleTypes constructor arguments)
         | isFamilyTyCon constructor ->
             ICall (functionName constructor) <$> traverse (indexOf named) (filterOutInvisibleTypes constructor arguments)
+    -- A call of a variable: f x is TermAppTy f x for a term variable f, and a
+    -- further argument or a type variable's argument is an AppTy.
+    TermAppTy function argument -> (\argument' -> ICall (named function) [argument']) <$> indexOf named argument
+    AppTy function argument -> do
+        function' <- indexOf named function
+        argument' <- indexOf named argument
+        case function' of
+            IVar name -> Just (ICall name [argument'])
+            ICall name arguments -> Just (ICall name (arguments <> [argument']))
+            ICon _ _ -> Nothing
     _ -> Nothing
 
 -- | The variables of a type: type variables, term variables, and binders.

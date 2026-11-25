@@ -392,7 +392,7 @@ that a form that GHC rejects leaves the other one.
 
 | Part of the problem | From GHC |
 | --- | --- |
-| goal | the hole's type, zonked: a type constructor application is `TCon`, a promoted constructor `ICon`, a source-table family `T:f` applied to arguments `ICall f`, and `TermVarTy x` the variable `x`. Invisible arguments (the kind of `:~:`) do not translate |
+| goal | the hole's type, zonked: a type constructor application is `TCon`, a promoted constructor `ICon`, a source-table family `T:f` applied to arguments `ICall f`, `TermVarTy x` the variable `x`, and a call of a variable (`TermAppTy f x`, or an `AppTy` of a variable) `ICall f`. Invisible arguments (the kind of `:~:`) do not translate |
 | names | GHC tidies the hole's type before the plugin sees it, so that the `m` of a clause can be `m1` in the hole's type. Tidying keeps the uniques, and the plugin names each variable of the goal by the local variable with the same unique |
 | equations | the branches of the axioms of the closed families that the problem reaches: a promoted constructor in a left side is a constructor pattern, a variable a variable pattern. A family with a branch that does not translate has no equations |
 | schemes | the kinds of the families, and the types of the promoted constructors |
