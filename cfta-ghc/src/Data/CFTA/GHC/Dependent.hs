@@ -31,7 +31,9 @@ import Control.Applicative ((<|>))
 import Control.Exception (SomeException, try)
 import Control.Monad (guard, when)
 import Control.Monad.IO.Class (liftIO)
-import Data.List (isPrefixOf)
+import Data.Char (isDigit)
+import Data.Function (on)
+import Data.List (isPrefixOf, nubBy)
 import qualified Data.Map.Strict as Map
 import Data.Maybe (catMaybes, listToMaybe, mapMaybe)
 import qualified Data.Set as Set
@@ -117,8 +119,8 @@ import GHC.Types.Error (
     errorsFound,
     getErrorMessages,
  )
-import GHC.Types.Id (Id, idName, idType)
-import GHC.Types.Name (Name, NamedThing, getOccString)
+import GHC.Types.Id (Id, idName, idType, setIdName)
+import GHC.Types.Name (Name, NamedThing, getOccName, getOccString, tidyNameOcc)
 import GHC.Types.Name.Reader (extendLocalRdrEnvList, greName)
 import GHC.Types.Name.Set (
     DefUses,
@@ -133,9 +135,9 @@ import GHC.Types.Name.Set (
  )
 import GHC.Types.SrcLoc (unLoc)
 import GHC.Types.TyThing (TyThing (AConLike, AnId))
-import GHC.Types.Unique (getKey, getUnique)
+import GHC.Types.Unique (Uniquable, getKey, getUnique)
 import GHC.Types.Unique.Set (nonDetEltsUniqSet)
-import GHC.Types.Var (Var, VarBndr (Bndr), binderVar, isVisibleFunArg, varType)
+import GHC.Types.Var (Var, VarBndr (Bndr), binderVar, isId, isVisibleFunArg, varType)
 import GHC.Utils.Error (formatBulleted)
 import GHC.Utils.Outputable (SDoc, showPprUnsafe, text)
 
@@ -191,14 +193,15 @@ proofs options candidates hole = case th_hole hole of
     Just hole' -> do
         goal <- liftZonkM (zonkTcType (hole_ty hole'))
         let environment = ctLocEnv (hole_loc hole')
-            identifiers = [identifier | TcIdBndr identifier _ <- ctl_bndrs environment]
+            enclosing = listToMaybe [found | MatchInCtxt match <- ctl_ctxt environment, Just found <- [clause match]]
+            bound = [identifier | TcIdBndr identifier _ <- ctl_bndrs environment]
+            identifiers = bound <> aliases goal bound (maybe [] (concatMap patternVariables . snd) enclosing)
         locals <- traverse zonked identifiers
         groups <- tcg_dus <$> getGblEnv
         let function = listToMaybe [unLoc name | MatchInCtxt match <- ctl_ctxt environment, FunRhs{mc_fun = name} <- [m_ctxt match]]
             circular = Set.fromList (maybe [] (map nameOf . nameSetElemsStable . users groups) function)
         globals <- filter ((`Set.notMember` circular) . fst) . catMaybes <$> traverse lookupCandidate candidates
-        let enclosing = listToMaybe [found | MatchInCtxt match <- ctl_ctxt environment, Just found <- [clause match]]
-            names =
+        let names =
                 Map.fromList
                     [ (getKey (getUnique variable), nameOf variable)
                     | variable <- identifiers <> concatMap (variablesOf . snd) locals
@@ -627,3 +630,47 @@ functionName constructor =
 -- | The name of a thing as the source writes it, without its unique.
 nameOf :: (NamedThing a) => a -> Text
 nameOf = Text.pack . getOccString
+
+{- | The variables of the goal that are variables of the clause's patterns,
+named as in the patterns. See Note [Variable patterns of retained binders].
+-}
+aliases :: Type -> [Id] -> [Name] -> [Id]
+aliases goal bound patterns =
+    [ setIdName variable (tidyNameOcc (idName variable) (getOccName pattern))
+    | variable <- nubBy ((==) `on` key) [variable | variable <- variablesOf goal, isId variable, key variable `notElem` known]
+    , [pattern] <- [[pattern | pattern <- patterns, key pattern `notElem` known, nameOf pattern == base (nameOf variable)]]
+    ]
+  where
+    key :: (Uniquable a) => a -> Word64
+    key = getKey . getUnique
+    -- The variables of the binder stack, and the variables of the patterns
+    -- that the goal has by their uniques.
+    known = map key bound <> [key pattern | pattern <- patterns, key pattern `elem` map key (variablesOf goal)]
+    base name = case Text.dropWhileEnd isDigit name of
+        "" -> name
+        stripped -> stripped
+
+{- Note [Variable patterns of retained binders]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+In a clause such as plusComm m (Succ k) = _, the fork does not put the
+variable m of a variable pattern on a foreach argument in the binder stack
+of the hole, and the hole's type has a copy of the binder with another
+unique (and, after tidying, another name: m2). A variable of a constructor
+pattern (the k) is in the binder stack. So the plugin takes a variable of
+the goal that is not in the binder stack for the variable of the pattern
+whose name is its name without the digits of tidying, when only one pattern
+has that name, and gives the variable the name of the pattern. The renamer
+then finds it for an m of a candidate, and the search has it in the scope.
+-}
+
+-- | The variables that the patterns of a clause bind.
+patternVariables :: LPat GhcRn -> [Name]
+patternVariables pattern = case unLoc pattern of
+    VarPat _ variable -> [unLoc variable]
+    ParPat _ inner -> patternVariables inner
+    BangPat _ inner -> patternVariables inner
+    ConPat{pat_args = arguments} -> case arguments of
+        PrefixCon _ fields -> concatMap patternVariables fields
+        InfixCon _ left right -> patternVariables left <> patternVariables right
+        _ -> []
+    _ -> []
