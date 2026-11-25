@@ -91,7 +91,7 @@ import qualified System.Environment as Env
 import System.Timeout (timeout)
 import qualified Text.Read as TR
 
-import Data.Containers.ListUtils (nubOrd)
+import qualified Data.Containers.ListUtils as ListUtils
 import qualified Data.HashSet as HS
 import System.IO (BufferMode (LineBuffering), hFlush, hPutStr, hPutStrLn, hSetBuffering, stderr)
 
@@ -174,7 +174,7 @@ schemaInstances isVar vars t =
     | ivs <- sortOn generality (mapM (zip [0 :: Int ..] . take variablesPerType . (vars Map.!)) (holes isVar t))
     ]
   where
-    generality ivs = (negate (length (nubOrd (map snd ivs))), map fst ivs)
+    generality ivs = (negate (length (ListUtils.nubOrd (map snd ivs))), map fst ivs)
 
 {- | Give the variables of each type indexes in first-occurrence order.
 Only the printed names change. Evaluation uses the original signature.
@@ -186,7 +186,7 @@ canonicalLaw sig law = rename law
         Map.fromList
             [(Symbol name, (ty, info)) | (name, GivenFun info@GivenVar{} ty) <- Map.assocs sig]
     occurrences (Term symbol children) = [symbol | symbol `Map.member` variables] ++ concatMap occurrences children
-    names = Map.fromList (snd (mapAccumL next Map.empty (nubOrd (occurrences law))))
+    names = Map.fromList (snd (mapAccumL next Map.empty (ListUtils.nubOrd (occurrences law))))
     next counts symbol =
         let (ty, GivenVar prefix label _ gen) = variables Map.! symbol
             index = Map.findWithDefault 0 ty counts
@@ -1174,7 +1174,7 @@ runPhase env@Settings{..} size skeletons stecta@StEcta{..}
                             found <- skeletonTypings skeleton lvl key (rewrite_rules s)
                             _ <- evaluate (length found)
                             pure (key, found)
-                        | key <- nubOrd (map monomorphiseType ordered)
+                        | key <- ListUtils.nubOrd (map monomorphiseType ordered)
                         ]
             Nothing -> pure Map.empty
         results <-
@@ -1226,7 +1226,7 @@ runPhase env@Settings{..} size skeletons stecta@StEcta{..}
                 canonicalCarrierType tc == tc || canonicalCarrierType tc `notElem` sig_ty_cons
         _ -> True
     firstCarriers =
-        let used = nubOrd (concatMap carriersOf (Map.keys phase_variables))
+        let used = ListUtils.nubOrd (concatMap carriersOf (Map.keys phase_variables))
          in sort used == sort (take (length used) (map fst carriers))
     -- Only program applications have this shape. Do not exclude matching
     -- type constructors in a custom signature.
@@ -1249,7 +1249,7 @@ runPhase env@Settings{..} size skeletons stecta@StEcta{..}
                             -- the skeletons of each type of the size. The rules at
                             -- the start of the size prune them, and 'eligible'
                             -- applies the rules that the buckets add later.
-                            let keys = nubOrd [monomorphiseType tc' | (lvl', tc') <- (lvl, tc) : rest, lvl' == lvl]
+                            let keys = ListUtils.nubOrd [monomorphiseType tc' | (lvl', tc') <- (lvl, tc) : rest, lvl' == lvl]
                             started <- enumerateInBackground [skeletonParts skeleton lvl k (rewrite_rules s) | k <- keys]
                             pure (Map.union (Map.fromList (zip [(lvl, k) | k <- keys] started)) current)
                         else do
@@ -1305,7 +1305,7 @@ runPhase env@Settings{..} size skeletons stecta@StEcta{..}
                 | canPrune = pruningTemplates compl_sig lvl (rewrite_rules s)
                 | otherwise = []
         produced <- case typings of
-            Just typingsOfType -> pure $ nubOrd (mapMaybe ($ tc) typingsOfType)
+            Just typingsOfType -> pure $ ListUtils.nubOrd (mapMaybe ($ tc) typingsOfType)
             Nothing
                 | termSplit > 0 ->
                     -- Each shape of the spine is reduced and enumerated on its own,
