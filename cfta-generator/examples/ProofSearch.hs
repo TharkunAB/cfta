@@ -175,7 +175,7 @@ plusCongLeft =
 {- | Whether a candidate must come first or among the first three, whether a
 goal has no candidate, and whether a split must come first.
 -}
-data Expect = First Text | Among Text | Nothing' | FirstSplit Text | AnyCandidate | AnySplit
+data Expect = First Text | Among Text | Nothing' | FirstSplit Text
 
 -- | A hole: its name, its problem, and a fit that the search must find.
 data Hole = Hole Text Problem Expect
@@ -416,21 +416,77 @@ plfhClause name arguments scope expect =
 
 plfhHoles :: [Hole]
 plfhHoles =
-    [ plfhClause "plusSwap" [var "m", var "n", var "p"] ["m", "n", "p"] AnyCandidate
-    , plfhClause "timesDistribPlus" [suc (var "m"), var "n", var "p"] ["m", "n", "p"] AnyCandidate
-    , plfhClause "timesAssoc" [suc (var "m"), var "n", var "p"] ["m", "n", "p"] AnyCandidate
-    , plfhClause "timesZeroR" [suc (var "m")] ["m"] AnyCandidate
-    , plfhClause "timesSuccR" [suc (var "m"), var "n"] ["m", "n"] AnyCandidate
-    , plfhClause "timesComm" [zero, var "n"] ["n"] AnyCandidate
-    , plfhClause "timesComm" [suc (var "m"), var "n"] ["m", "n"] AnyCandidate
-    , plfhClause "timesSwap" [var "m", var "n", var "p"] ["m", "n", "p"] AnyCandidate
-    , plfhClause "timesInterchange" [var "a", var "b", var "c", var "d"] ["a", "b", "c", "d"] AnyCandidate
-    , plfhClause "powPlus" [var "m", suc (var "k"), var "p"] ["m", "k", "p"] AnyCandidate
-    , plfhClause "powTimes" [var "m", var "n", suc (var "k")] ["m", "n", "k"] AnyCandidate
-    , plfhClause "timesZeroR" [var "m"] ["m"] AnySplit
-    , plfhClause "timesDistribPlus" [var "m", var "n", var "p"] ["m", "n", "p"] AnySplit
-    , plfhClause "timesAssoc" [var "m", var "n", var "p"] ["m", "n", "p"] AnySplit
-    , plfhClause "timesSuccR" [var "m", var "n"] ["m", "n"] AnySplit
+    [ plfhClause
+        "plusSwap"
+        [var "m", var "n", var "p"]
+        ["m", "n", "p"]
+        (First "case plusAssoc m n p of Refl -> case plusComm m n of Refl -> case plusAssoc n m p of Refl -> Refl")
+    , plfhClause
+        "timesDistribPlus"
+        [suc (var "m"), var "n", var "p"]
+        ["m", "n", "p"]
+        (First "case timesDistribPlus m n p of Refl -> case plusAssoc p (times m p) (times n p) of Refl -> Refl")
+    , plfhClause
+        "timesAssoc"
+        [suc (var "m"), var "n", var "p"]
+        ["m", "n", "p"]
+        (First "case timesDistribPlus n (times m n) p of Refl -> case timesAssoc m n p of Refl -> Refl")
+    , plfhClause "timesZeroR" [suc (var "m")] ["m"] (First "timesZeroR m")
+    , plfhClause
+        "timesSuccR"
+        [suc (var "m"), var "n"]
+        ["m", "n"]
+        (First "case timesSuccR m n of Refl -> case plusSwap n m (times m n) of Refl -> Refl")
+    , plfhClause "timesComm" [zero, var "n"] ["n"] (First "case timesZeroR n of Refl -> Refl")
+    , plfhClause
+        "timesComm"
+        [suc (var "m"), var "n"]
+        ["m", "n"]
+        (First "case timesComm m n of Refl -> case timesSuccR n m of Refl -> Refl")
+    , plfhClause
+        "timesSwap"
+        [var "m", var "n", var "p"]
+        ["m", "n", "p"]
+        (First "case timesAssoc m n p of Refl -> case timesComm m n of Refl -> case timesAssoc n m p of Refl -> Refl")
+    , plfhClause
+        "timesInterchange"
+        [var "a", var "b", var "c", var "d"]
+        ["a", "b", "c", "d"]
+        ( First
+            "case timesAssoc a b (times c d) of Refl -> case timesSwap b c d of Refl -> case timesAssoc a c (times b d) of Refl -> Refl"
+        )
+    , plfhClause
+        "powPlus"
+        [var "m", suc (var "k"), var "p"]
+        ["m", "k", "p"]
+        (First "case powPlus m k p of Refl -> case timesAssoc m (pow m k) (pow m p) of Refl -> Refl")
+    , plfhClause
+        "powTimes"
+        [var "m", var "n", suc (var "k")]
+        ["m", "n", "k"]
+        (First "case powTimes m n k of Refl -> case powPlus m n (times n k) of Refl -> case timesSuccR n k of Refl -> Refl")
+    , plfhClause "timesZeroR" [var "m"] ["m"] (FirstSplit "case m of { Zero -> Refl; Succ m' -> timesZeroR m' }")
+    , plfhClause
+        "timesDistribPlus"
+        [var "m", var "n", var "p"]
+        ["m", "n", "p"]
+        ( FirstSplit
+            "case m of { Zero -> Refl; Succ m' -> (case timesDistribPlus m' n p of Refl -> case plusAssoc p (times m' p) (times n p) of Refl -> Refl) }"
+        )
+    , plfhClause
+        "timesAssoc"
+        [var "m", var "n", var "p"]
+        ["m", "n", "p"]
+        ( FirstSplit
+            "case m of { Zero -> Refl; Succ m' -> (case timesDistribPlus n (times m' n) p of Refl -> case timesAssoc m' n p of Refl -> Refl) }"
+        )
+    , plfhClause
+        "timesSuccR"
+        [var "m", var "n"]
+        ["m", "n"]
+        ( FirstSplit
+            "case m of { Zero -> Refl; Succ m' -> (case timesSuccR m' n of Refl -> case plusSwap n m' (times m' n) of Refl -> Refl) }"
+        )
     ]
 
 -- Goals of relations and vectors.
@@ -758,24 +814,46 @@ listHoles =
         "appendAssoc"
         [cons (var "x") (var "xs"), var "ys", var "zs"]
         (listScope ["x", "xs", "ys", "zs"])
-        AnyCandidate
-    , listClause "appendNilR" [cons (var "x") (var "xs")] (listScope ["x", "xs"]) AnyCandidate
+        (First "case appendAssoc xs ys zs of Refl -> Refl")
+    , listClause "appendNilR" [cons (var "x") (var "xs")] (listScope ["x", "xs"]) (First "case appendNilR xs of Refl -> Refl")
     , listClause
         "mapAppend"
         [var "f", cons (var "x") (var "xs"), var "ys"]
         (("f", functionOf (TVar "a") (TVar "b")) : listScope ["x", "xs", "ys"])
-        AnyCandidate
-    , listClause "revAppend" [nil, var "ys"] (listScope ["ys"]) AnyCandidate
-    , listClause "revAppend" [cons (var "x") (var "xs"), var "ys"] (listScope ["x", "xs", "ys"]) AnyCandidate
-    , listClause "revInvolutive" [cons (var "x") (var "xs")] (listScope ["x", "xs"]) AnyCandidate
-    , listClause "shuntRev" [cons (var "x") (var "xs"), var "ys"] (listScope ["x", "xs", "ys"]) AnyCandidate
-    , listClause "foldrPlusSeed" [cons (var "x") (var "xs"), var "z"] [("x", nat), ("xs", natList), ("z", nat)] AnyCandidate
+        (First "case mapAppend f xs ys of Refl -> Refl")
+    , listClause "revAppend" [nil, var "ys"] (listScope ["ys"]) (Among "sym (appendNilR (rev ys))")
+    , listClause
+        "revAppend"
+        [cons (var "x") (var "xs"), var "ys"]
+        (listScope ["x", "xs", "ys"])
+        (First "case revAppend xs ys of Refl -> case appendAssoc (rev ys) (rev xs) [x] of Refl -> Refl")
+    , listClause
+        "revInvolutive"
+        [cons (var "x") (var "xs")]
+        (listScope ["x", "xs"])
+        (First "case revAppend (rev xs) [x] of Refl -> case revInvolutive xs of Refl -> Refl")
+    , listClause
+        "shuntRev"
+        [cons (var "x") (var "xs"), var "ys"]
+        (listScope ["x", "xs", "ys"])
+        (First "case shuntRev xs (x : ys) of Refl -> case appendAssoc (rev xs) [x] ys of Refl -> Refl")
+    , listClause
+        "foldrPlusSeed"
+        [cons (var "x") (var "xs"), var "z"]
+        [("x", nat), ("xs", natList), ("z", nat)]
+        (Among "trans (cong @(plus x) (foldrPlusSeed xs z)) (sym (plusAssoc x (foldr plus Zero xs) z))")
     , listClause
         "foldrPlusAppend"
         [cons (var "x") (var "xs"), var "ys"]
         [("x", nat), ("xs", natList), ("ys", natList)]
-        AnyCandidate
-    , listClause "revAppend" [var "xs", var "ys"] (listScope ["xs", "ys"]) AnySplit
+        (Among "trans (cong @(plus x) (foldrPlusAppend xs ys)) (sym (plusAssoc x (foldr plus Zero xs) (foldr plus Zero ys)))")
+    , listClause
+        "revAppend"
+        [var "xs", var "ys"]
+        (listScope ["xs", "ys"])
+        ( FirstSplit
+            "case xs of { [] -> (case appendNilR (rev ys) of Refl -> Refl); x : xs' -> (case revAppend xs' ys of Refl -> case appendAssoc (rev ys) (rev xs') [x] of Refl -> Refl) }"
+        )
     ]
 
 {- | Holes with every lemma of the Induction and the Lists chapters in scope,
@@ -784,16 +862,38 @@ meets.
 -}
 wideHoles :: [Hole]
 wideHoles =
-    [ wide "timesInterchange" [var "a", var "b", var "c", var "d"] (nats ["a", "b", "c", "d"])
-    , wide "timesSuccR" [suc (var "m"), var "n"] (nats ["m", "n"])
-    , wide "powTimes" [var "m", var "n", suc (var "k")] (nats ["m", "n", "k"])
-    , wide "revInvolutive" [cons (var "x") (var "xs")] (listScope ["x", "xs"])
-    , wide "foldrPlusAppend" [cons (var "x") (var "xs"), var "ys"] [("x", nat), ("xs", natList), ("ys", natList)]
+    [ wide
+        "timesInterchange"
+        [var "a", var "b", var "c", var "d"]
+        (nats ["a", "b", "c", "d"])
+        ( First
+            "case timesAssoc a b (times c d) of Refl -> case timesSwap b c d of Refl -> case timesAssoc a c (times b d) of Refl -> Refl"
+        )
+    , wide
+        "timesSuccR"
+        [suc (var "m"), var "n"]
+        (nats ["m", "n"])
+        (First "case timesSuccR m n of Refl -> case plusSwap n m (times m n) of Refl -> Refl")
+    , wide
+        "powTimes"
+        [var "m", var "n", suc (var "k")]
+        (nats ["m", "n", "k"])
+        (First "case powTimes m n k of Refl -> case powPlus m n (times n k) of Refl -> case timesSuccR n k of Refl -> Refl")
+    , wide
+        "revInvolutive"
+        [cons (var "x") (var "xs")]
+        (listScope ["x", "xs"])
+        (First "case revAppend (rev xs) [x] of Refl -> case revInvolutive xs of Refl -> Refl")
+    , wide
+        "foldrPlusAppend"
+        [cons (var "x") (var "xs"), var "ys"]
+        [("x", nat), ("xs", natList), ("ys", natList)]
+        (Among "trans (cong @(plus x) (foldrPlusAppend xs ys)) (sym (plusAssoc x (foldr plus Zero xs) (foldr plus Zero ys)))")
     ]
   where
     library = plfhLemmas <> listLemmas
     wide name arguments scope =
-        Hole ("wide: " <> renderClause definition arguments) problem AnyCandidate
+        Hole ("wide: " <> renderClause definition arguments) problem
       where
         definition = case [c | c <- library, componentName c == name] of
             c : _ -> c
@@ -806,6 +906,12 @@ wideHoles =
 -- | A goal without a proof from the lemmas: the search must end without a candidate.
 unprovable :: Hole
 unprovable = outside "plusLeft m n = _" (nats ["m", "n"]) [plusZero, plusSucc] [] (plus (var "m") (var "n") =~ var "m") Nothing'
+
+{- | A goal whose index variables are not terms of the scope: a dependent
+argument must be a term, so plusComm p q is not a candidate.
+-}
+notTerms :: Hole
+notTerms = outside "commOfTypes = _" [] [plusComm] [] (plus (var "p") (var "q") =~ plus (var "q") (var "p")) Nothing'
 
 {- | Whether a derivation proves the equation of the two sides, by a check
 that does not use the automaton. A use matches the two sides with its two
@@ -944,7 +1050,8 @@ main :: IO ()
 main = do
     hSetBuffering stdout LineBuffering
     failures <-
-        fmap concat . mapM run $ holes <> [unprovable] <> plfhHoles <> indexedHoles <> listHoles <> [evidenceHole] <> wideHoles
+        fmap concat . mapM run $
+            holes <> [unprovable, notTerms] <> plfhHoles <> indexedHoles <> listHoles <> [evidenceHole] <> wideHoles
     unless (null failures) $ do
         mapM_ Text.putStrLn failures
         exitFailure
@@ -960,7 +1067,6 @@ main = do
             texts = take 3 (candidates defaultLimits problem)
             splitTexts = case expect of
                 FirstSplit _ -> take 2 (splits defaultLimits problem)
-                AnySplit -> take 2 (splits defaultLimits problem)
                 _ -> []
         _ <- evaluate (length unsound + sum (map Text.length texts))
         end <- getMonotonicTime
@@ -982,5 +1088,3 @@ main = do
                 Among expected -> [name <> ": no candidate " <> expected | expected `notElem` texts]
                 Nothing' -> [name <> ": a candidate for a goal without a proof" | not (null texts)]
                 FirstSplit expected -> [name <> ": the first split is not " <> expected | take 1 splitTexts /= [expected]]
-                AnyCandidate -> [name <> ": no candidate" | null texts]
-                AnySplit -> [name <> ": no split" | null splitTexts]
