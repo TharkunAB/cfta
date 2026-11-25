@@ -51,6 +51,8 @@ module Data.CFTA.Gen.Synthesis.Dependent (
     Source (..),
     Step (..),
     Derivation,
+    Search (..),
+    search,
     derivations,
     candidates,
     renderDerivation,
@@ -252,7 +254,7 @@ data Substitution = Substitution
     { substitutionIndices :: !(Map Name Index)
     , substitutionTypes :: !(Map Name Type)
     }
-    deriving (Eq, Show)
+    deriving (Eq, Ord, Show)
 
 -- | The substitution that changes nothing.
 emptySubstitution :: Substitution
@@ -603,38 +605,89 @@ decreases arguments clause = case (arguments, clause) of
         ICon _ children -> any (\inner -> term == inner || term `strictSubtermOf` inner) children
         _ -> False
 
-{- | The uses of a rule at an index term: the direction, the bindings, and the
-other side, in normal form.
+{- | The uses of a rule that conclude the equality of the two sides: the
+direction and the bindings. One side of the conclusion matches its side of
+the equality. When that leaves a variable of the other side without a
+binding, the other side matches too, so that a variable that only the other
+side has gets one. Then both sides of the use must have the normal forms of
+the two sides. Each side can match first, because an instance of a side can
+have a normal form that its pattern does not match: the right side
+@plus (size xs) (size acc)@ of @lengthReverseOnto xs (x : acc)@ has the
+normal form @plus (size xs) (Succ (size acc))@.
 -}
-uses :: Problem -> Rule -> Index -> [(Direction, Substitution, Index)]
-uses problem rule term =
-    [ (Forward, substitution, normal (ruleRight rule) substitution)
-    | Just substitution <- [match (ruleLeft rule)]
-    , usable substitution
-    , normal (ruleLeft rule) substitution == term
+usesAt :: Problem -> Rule -> (Index, Index) -> [(Direction, Substitution)]
+usesAt problem rule (left, right) =
+    nubOrd
+        [ (direction, substitution)
+        | (direction, patternLeft, patternRight) <-
+            [(Forward, ruleLeft rule, ruleRight rule), (Backward, ruleRight rule, ruleLeft rule)]
+        , substitution <-
+            matchBoth patternLeft left patternRight right <> matchBoth patternRight right patternLeft left
+        , usable problem rule substitution
+        , instantiated problem patternLeft substitution == left
+        , instantiated problem patternRight substitution == right
+        ]
+  where
+    binders = ruleBinders rule
+    matchBoth pattern term otherPattern otherTerm = case matchIndex binders emptySubstitution pattern term of
+        Nothing -> []
+        Just first
+            | all (`Map.member` substitutionIndices first) (indexVariables otherPattern `Set.intersection` binders) -> [first]
+            | otherwise -> maybe [] pure (matchIndex binders first otherPattern otherTerm)
+
+{- | The rewrites of an index term by a rule, in normal form: the other side
+of each use whose side matches the term. A side that is a bare variable does
+not match. See Note [Rewrites from a variable].
+-}
+rewritesBy :: Problem -> Rule -> Index -> [Index]
+rewritesBy problem rule term =
+    [ instantiated problem other substitution
+    | (side, other) <- [(ruleLeft rule, ruleRight rule), (ruleRight rule, ruleLeft rule)]
+    , not (bareVariable side)
+    , Just substitution <- [matchIndex (ruleBinders rule) emptySubstitution side term]
+    , all (`Map.member` substitutionIndices substitution) (indexVariables other `Set.intersection` ruleBinders rule)
+    , usable problem rule substitution
+    , instantiated problem side substitution == term
     ]
-        <> [ (Backward, substitution, normal (ruleLeft rule) substitution)
-           | Just substitution <- [match (ruleRight rule)]
-           , usable substitution
-           , normal (ruleRight rule) substitution == term
-           ]
+  where
+    bareVariable side = case side of
+        IVar variable -> variable `Set.member` ruleBinders rule
+        _ -> False
+
+{- Note [Rewrites from a variable]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+The middle term of a Trans is a rewrite of a side of the goal. A side of an
+equation that is a bare variable, as the right side `m` of
+`plusZero :: foreach (m :: Nat) -> plus m 'Zero :~: m`, matches each subterm
+of its type. A rewrite from it makes each subterm `t` into `plus t 'Zero`:
+a detour that the shortest proofs do not take, and the most states of the
+automaton. So a rewrite does not start from a bare variable, as a trigger of
+E-matching in an SMT solver does not. A use of the equation that concludes
+the goal itself still matches both sides at once ('usesAt').
+-}
+
+-- | A side of a rule under the bindings, in normal form.
+instantiated :: Problem -> Index -> Substitution -> Index
+instantiated problem side substitution =
+    normalForm (problemEquations problem) (substituteIndex (substitutionIndices substitution) side)
+
+{- | Whether the bindings of a use of a rule are complete, allowed, and typed:
+each dependent argument and each variable of the proof parameters has a
+binding, the rule's condition holds, and each binding has the type of its
+parameter. See Note [Typed bindings].
+-}
+usable :: Problem -> Rule -> Substitution -> Bool
+usable problem rule substitution =
+    all (`Map.member` substitutionIndices substitution) needed
+        && ruleAllowed rule substitution
+        && isJust (foldM check Map.empty (ruleTypes rule))
   where
     equations = problemEquations problem
-    match side = matchIndex (ruleBinders rule) emptySubstitution side term
-    normal side substitution = normalForm equations (substituteIndex (substitutionIndices substitution) side)
-    -- Each dependent argument and each variable of the proof parameters
-    -- must have a binding.
     needed =
         Set.fromList (ruleArguments rule)
             <> (Set.unions (map typeIndexVariables (ruleProofs rule)) `Set.intersection` ruleBinders rule)
-    usable substitution =
-        all (`Map.member` substitutionIndices substitution) needed
-            && ruleAllowed rule substitution
-            && typed substitution
-    -- See Note [Typed bindings].
     flexible = Substitution Map.empty (Map.fromList [(name, TVar ("?rule." <> name)) | name <- Set.toList (ruleTypeVariables rule)])
-    typed substitution = isJust (foldM (check substitution) Map.empty (ruleTypes rule))
-    check substitution unifier (binder, declared) = case Map.lookup binder (substitutionIndices substitution) of
+    check unifier (binder, declared) = case Map.lookup binder (substitutionIndices substitution) of
         Nothing -> Just unifier
         Just value -> case indexType problem binder unifier value of
             Nothing -> Just unifier
@@ -675,8 +728,8 @@ indexType problem = go
     scheme place unifier name arguments = do
         Scheme variables argumentTypes result <- Map.lookup name (problemSchemes problem)
         let fresh = Substitution Map.empty (Map.fromList [(variable, TVar ("?" <> place <> "." <> variable)) | variable <- variables])
-            instantiated = substituteType fresh
-        apply place unifier (foldr (functionType . instantiated) (instantiated result) argumentTypes) arguments
+            withFresh = substituteType fresh
+        apply place unifier (foldr (functionType . withFresh) (withFresh result) argumentTypes) arguments
     apply place unifier typ arguments = foldM (applyOne place) (unifier, typ) (zip [0 :: Int ..] arguments)
     applyOne place (unifier, function) (position, argument) = case resolve unifier function of
         TCon "->" [parameter, result] -> do
@@ -722,34 +775,39 @@ unifyTypes unifier left right = case (resolve unifier left, resolve unifier righ
         TIndex _ -> Set.empty
 
 {- | The automaton of the derivations of an equality, from the state of its
-two sides. See Note [Equality states].
+two sides, with the number of states that it expanded and whether the limit
+of states stopped the expansion. See Note [Equality states].
 -}
-equalityAutomaton :: Limits -> Problem -> (Index, Index) -> FTA.PlainFTA (Index, Index) Step
+equalityAutomaton :: Limits -> Problem -> (Index, Index) -> (FTA.PlainFTA (Index, Index) Step, Int, Bool)
 equalityAutomaton limits problem root =
-    either (error . ("equalityAutomaton: " <>) . show) id (FTA.mkFTA root (explore Set.empty (Seq.singleton root) []))
+    ( either (error . ("equalityAutomaton: " <>) . show) id (FTA.mkFTA root rows)
+    , length [() | (_, _ : _) <- rows]
+    , truncated
+    )
   where
+    (rows, truncated) = explore Set.empty (Seq.singleton root) [] False
     equations = problemEquations problem
     rules = problemRules problem
     bound = limitSlack limits + max (indexSize (fst root)) (indexSize (snd root))
-    explore expanded queue rows = case Seq.viewl queue of
-        Seq.EmptyL -> rows
+    explore expanded queue acc stopped = case Seq.viewl queue of
+        Seq.EmptyL -> (acc, stopped)
         state Seq.:< rest
-            | state `Set.member` expanded -> explore expanded rest rows
-            | Set.size expanded >= limitStates limits -> explore (Set.insert state expanded) rest ((state, []) : rows)
+            | state `Set.member` expanded -> explore expanded rest acc stopped
+            | Set.size expanded >= limitStates limits -> explore (Set.insert state expanded) rest ((state, []) : acc) True
             | otherwise ->
                 let outgoing = transitions state
                  in explore
                         (Set.insert state expanded)
                         (rest <> Seq.fromList (concatMap FTA.transitionChildren outgoing))
-                        ((state, outgoing) : rows)
+                        ((state, outgoing) : acc)
+                        stopped
     transition step children = FTA.Transition step children noConstraint
     transitions (left, right)
         | left == right = [transition Refl []]
         | otherwise =
             [ transition (Use (ruleSource rule) (ruleName rule) (arguments rule substitution) direction) proofs
             | rule <- rules
-            , (direction, substitution, other) <- uses problem rule left
-            , other == right
+            , (direction, substitution) <- usesAt problem rule (left, right)
             , Just proofs <- [traverse (proofState substitution) (ruleProofs rule)]
             ]
                 <> [transition Trans [(left, middle), (middle, right)] | middle <- middles left right]
@@ -767,7 +825,7 @@ equalityAutomaton limits problem root =
             | side <- [left, right]
             , (subterm, replace) <- subterms side
             , rule <- rules
-            , (_, _, other) <- uses problem rule subterm
+            , other <- rewritesBy problem rule subterm
             , let middle = normalForm equations (replace other)
             , middle /= left
             , middle /= right
@@ -780,13 +838,27 @@ equalityAutomaton limits problem root =
             | function == function' && length arguments' == length others -> Just (arguments', others)
         _ -> Nothing
 
-{- | The derivations of an equality goal, smallest first, as a lazy list. A
-goal that is not an equality has none.
+{- | A search: the derivations of the goal, smallest first, as a lazy list,
+the number of states with transitions, and whether 'limitStates' stopped the
+construction. A goal that is not an equality has no derivations.
 -}
+data Search = Search
+    { searchDerivations :: [Derivation]
+    , searchStates :: !Int
+    , searchTruncated :: !Bool
+    }
+
+-- | Search for the derivations of an equality goal. See Note [Equality states].
+search :: Limits -> Problem -> Search
+search limits problem = case equalitySides (normalType (problemEquations problem) (problemGoal problem)) of
+    Nothing -> Search [] 0 False
+    Just root ->
+        let (automaton, states, truncated) = equalityAutomaton limits problem root
+         in Search (map snd (FTA.termsByCost (\_ costs -> 1 + sum costs :: Int) automaton)) states truncated
+
+-- | The derivations of an equality goal, smallest first, as a lazy list.
 derivations :: Limits -> Problem -> [Derivation]
-derivations limits problem = case equalitySides (normalType (problemEquations problem) (problemGoal problem)) of
-    Nothing -> []
-    Just root -> map snd (FTA.termsByCost (\_ costs -> 1 + sum costs :: Int) (equalityAutomaton limits problem root))
+derivations limits = searchDerivations . search limits
 
 {- Note [Writing candidates]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~
