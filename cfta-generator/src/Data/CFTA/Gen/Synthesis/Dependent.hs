@@ -58,6 +58,7 @@ module Data.CFTA.Gen.Synthesis.Dependent (
     candidates,
     splits,
     renderDerivation,
+    renderTerm,
     renderIndex,
 ) where
 
@@ -1228,6 +1229,82 @@ renderDerivation derivation = case derivation of
         | Text.any (== ' ') text = "(" <> text <> ")"
         | otherwise = text
 
+{- Note [Writing a proof as a term]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+GHC turns each match of a case chain into a given equation with one
+orientation, and its solver rewrites with the givens. It does not decide
+every equation that the givens imply: when both sides of the given of an
+induction hypothesis are stuck calls, as `plus (foldr plus 'Zero xs) z ~
+foldr plus z xs`, the step case of `foldrPlusSeed` needs the given from right
+to left, and GHC reports that it cannot deduce the goal. PLFH writes such
+proofs with trans, sym, and cong for this reason.
+
+So each derivation also has a term form, which follows its steps: a backward
+use is `sym` of the use, a Trans is `trans` of its children, and a Cong at the
+last argument of its head is `cong` with the head and the other arguments as
+a type application, as `cong @(plus x)`. A Cong at another argument is a
+match on its child, `(case p of Refl -> Refl)`, at the type of the Cong. The
+type application writes the index terms of the head as types: a constructor
+has a tick, and a list is a promoted list.
+-}
+
+{- | A derivation as a Haskell term with trans, sym, and cong. See Note
+[Writing a proof as a term].
+-}
+renderTerm :: Derivation -> Text
+renderTerm (Node step children) = case step of
+    Refl -> "Refl"
+    Use _ name arguments Forward -> application name arguments
+    Use _ name arguments Backward -> "sym " <> parenthesized (application name arguments)
+    Trans -> Text.unwords ("trans" : map (parenthesized . renderTerm) children)
+    Cong source [position]
+        | [child] <- children
+        , Just context <- lastContext source position ->
+            "cong @" <> parenthesized context <> " " <> parenthesized (renderTerm child)
+    Cong _ _
+        | [child] <- children -> "case " <> renderTerm child <> " of Refl -> Refl"
+    _ -> renderDerivation (Node step children)
+  where
+    application name arguments = Text.unwords (name : fill arguments children)
+    fill arguments rest = case (arguments, rest) of
+        (Given index : more, _) -> renderIndexAt 11 index : fill more rest
+        (Child : more, child : rest') -> parenthesized (renderTerm child) : fill more rest'
+        (Child : more, []) -> fill more []
+        ([], _) -> map (parenthesized . renderTerm) rest
+    parenthesized text
+        | Text.any (== ' ') text = "(" <> text <> ")"
+        | otherwise = text
+    -- The head and the arguments before the last, when the position is the last.
+    lastContext source position = case source of
+        ICall function arguments
+            | position == length arguments - 1 -> Just (renderTypeIndex (ICall function (init arguments)))
+        ICon constructor arguments
+            | position == length arguments - 1 -> Just (renderTypeIndex (ICon constructor (init arguments)))
+        _ -> Nothing
+
+-- | An index term as a type: a constructor has a tick, and a list is a promoted list.
+renderTypeIndex :: Index -> Text
+renderTypeIndex index = case index of
+    IVar variable -> variable
+    ICon "[]" [] -> "'[]"
+    ICon ":" [element, rest]
+        | Just elements <- promoted rest -> "'[" <> Text.intercalate ", " (map renderTypeIndex (element : elements)) <> "]"
+        | otherwise -> "(" <> argument element <> " ': " <> renderTypeIndex rest <> ")"
+    ICon constructor arguments -> Text.unwords (("'" <> constructor) : map argument arguments)
+    ICall function arguments -> Text.unwords (function : map argument arguments)
+  where
+    argument term = case term of
+        ICon _ (_ : _) | not (isList term) -> "(" <> renderTypeIndex term <> ")"
+        ICall _ (_ : _) -> "(" <> renderTypeIndex term <> ")"
+        _ -> renderTypeIndex term
+    isList term = case term of
+        ICon ":" _ -> True
+        _ -> False
+    promoted list = case list of
+        ICon "[]" [] -> Just []
+        ICon ":" [element, rest] -> (element :) <$> promoted rest
+        _ -> Nothing
+
 {- | The uses in a derivation, outside the arguments of their ordinary
 parameters: the name, the arguments, and the children.
 -}
@@ -1237,9 +1314,10 @@ derivationUses (Node step children) = case step of
     _ -> concatMap derivationUses children
 
 {- | The candidates of a goal, smallest first: each derivation as a
-Haskell expression, once. A derivation whose uses include all the uses of an
-earlier candidate is left out, because the earlier candidate proves the goal
-with fewer equations. The candidates come from the first
+Haskell expression, once, and then in its term form when that differs (Note
+[Writing a proof as a term]). A derivation whose uses include all the uses
+of an earlier candidate is left out, because the earlier candidate proves
+the goal with fewer equations. The candidates come from the first
 'limitDerivations' derivations.
 -}
 candidates :: Limits -> Problem -> [Text]
@@ -1248,7 +1326,7 @@ candidates limits problem = go [] (take (limitDerivations limits) (derivations l
     go _ [] = []
     go earlier (derivation : rest)
         | any (`Set.isSubsetOf` used) earlier = go earlier rest
-        | otherwise = renderDerivation derivation : go (used : earlier) rest
+        | otherwise = nubOrd [renderDerivation derivation, renderTerm derivation] <> go (used : earlier) rest
       where
         used =
             Set.fromList [(name, arguments, map renderDerivation proofs) | (name, arguments, proofs) <- derivationUses derivation]
@@ -1510,15 +1588,17 @@ renderIndex = renderIndexAt 0
 
 {- | An index term as a Haskell expression at a precedence: 11 for an
 argument of an application, 0 for a whole expression. A function or a
-constructor with a symbolic name and two arguments is infix.
+constructor with a symbolic name and two arguments is infix, and a list
+that ends in [] is a literal.
 -}
 renderIndexAt :: Int -> Index -> Text
 renderIndexAt precedence index = case index of
     IVar variable -> variable
     ICon "[]" [] -> "[]"
     ICon "(,)" [first, second] -> "(" <> renderIndexAt 0 first <> ", " <> renderIndexAt 0 second <> ")"
-    ICon ":" [element, rest] ->
-        parenthesizeAbove 5 (renderIndexAt 6 element <> " : " <> renderIndexAt 5 rest)
+    ICon ":" [element, rest]
+        | Just elements <- listElements rest -> "[" <> Text.intercalate ", " (map (renderIndexAt 0) (element : elements)) <> "]"
+        | otherwise -> parenthesizeAbove 5 (renderIndexAt 6 element <> " : " <> renderIndexAt 5 rest)
     ICon constructor arguments -> applied constructor arguments
     ICall function arguments -> applied function arguments
   where
@@ -1532,6 +1612,11 @@ renderIndexAt precedence index = case index of
             | symbolic name -> parenthesizeAbove 10 (Text.unwords (("(" <> name <> ")") : map (renderIndexAt 11) arguments))
             | otherwise -> parenthesizeAbove 10 (Text.unwords (name : map (renderIndexAt 11) arguments))
     symbolic = Text.all (`elem` ("!#$%&*+./<=>?@\\^|-~:" :: String))
+    -- The elements of a list that ends in [], as a literal shows them.
+    listElements list = case list of
+        ICon "[]" [] -> Just []
+        ICon ":" [element, rest] -> (element :) <$> listElements rest
+        _ -> Nothing
     parenthesizeAbove level text
         | precedence > level = "(" <> text <> ")"
         | otherwise = text
