@@ -64,7 +64,7 @@ module Data.CFTA.Gen.Synthesis.Dependent (
 
 import Control.Monad (foldM, zipWithM)
 import Data.Containers.ListUtils (nubOrd)
-import Data.List (sortOn)
+import Data.List (partition, sortOn)
 import Data.Map.Strict (Map)
 import qualified Data.Map.Strict as Map
 import Data.Maybe (fromMaybe, isJust, isNothing, listToMaybe, mapMaybe)
@@ -1486,35 +1486,98 @@ arguments of the induction hypothesis with it too. So in the branch of
 argument refines the types of the branch, as a pattern of the clause does.
 
 The split is outside the automaton: each branch is its own search. A split
-is a candidate only when each branch has a candidate, and it uses the first
-candidate of each branch. Splits go one level deep.
+is a candidate only when each branch has a candidate (see Note [Alternatives
+of a split]). A branch can split again, two levels deep in all, and the
+splits whose branches do not split come first.
 -}
 
 {- | The candidates of a hole that split on a variable, in the order of the
-variables, with splits in the branches two levels deep. See Note [Case
-splits].
+variables, and then on a call of the induction hypothesis. The splits whose
+branches have no split come first, and then the splits with a split in a
+branch. See Note [Case splits] and Note [Matches on a recursive call].
 -}
 splits :: Limits -> Problem -> [Text]
-splits limits = splitsWithin limits (2 :: Int)
+splits limits problem = nubOrd (splitsWithin limits 1 problem <> splitsWithin limits (2 :: Int) problem)
 
 -- | The splits of a problem, with splits in the branches to a depth.
 splitsWithin :: Limits -> Int -> Problem -> [Text]
 splitsWithin limits depth problem
     | depth <= 0 = []
     | otherwise =
-        [ "case " <> variable <> " of { " <> Text.intercalate "; " branches <> " }"
-        | variable <- splitVariables problem
-        , Just typ <- [Map.lookup variable (problemScope problem)]
-        , Just constructors <- [datatypeName typ >>= (`Map.lookup` problemDatatypes problem)]
-        , let possible = mapMaybe (splitBranch problem variable typ) constructors
+        [ "case " <> scrutinee <> " of { " <> Text.intercalate "; " branches <> " }"
+        | (scrutinee, possible) <- variableSplits <> callSplits
         , not (null possible)
         , branches <- combinations (map alternatives possible)
         ]
   where
+    variableSplits =
+        [ (variable, mapMaybe (splitBranch problem variable typ) constructors)
+        | variable <- splitVariables problem
+        , Just typ <- [Map.lookup variable (problemScope problem)]
+        , Just constructors <- [datatypeName typ >>= (`Map.lookup` problemDatatypes problem)]
+        ]
+    -- The fields of a call's constructor get the names r1, r2, and so on.
+    callSplits =
+        [ (call, mapMaybe (splitBranch problem result typ) constructors)
+        | (call, typ) <- inductionCalls problem
+        , Just constructors <- [datatypeName typ >>= (`Map.lookup` problemDatatypes problem)]
+        ]
+    result = until (`Map.notMember` problemScope problem) (<> "'") "r"
     alternatives (value, problem') =
         [ renderIndex value <> " -> " <> (if "case " `Text.isPrefixOf` body then "(" <> body <> ")" else body)
         | body <- take branchAlternatives (candidates limits problem' <> splitsWithin limits (depth - 1) problem')
         ]
+
+{- Note [Matches on a recursive call]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+The step case of a decision procedure matches on its recursive call:
+
+    decEqSize (Succ m) (Succ n) = case decEqSize m n of
+      Yes eq -> Yes (cong Succ eq)
+      No neq -> No (\Refl -> neq Refl)
+
+So a split can match on a call of the induction hypothesis whose result type
+is a data type and not an equality, as Dec (m :~: n). The call has a variable
+of the scope for each argument, and the arguments are smaller than those of
+the clause (Note [The induction hypothesis]). Each constructor of the result
+type gives a branch with a fresh variable for each field, as a split on a
+variable does (Note [Case splits]). A field of an equality type is a
+hypothesis of the branch, so the branch of Yes proves 'Succ m :~: 'Succ n
+from eq. The branch of No proves the negation with a match on Refl (Note
+[Matches on Refl]).
+-}
+
+{- | The calls of the induction hypothesis whose result type is a data type
+and not an equality, with a variable of the scope for each argument: the call
+as text, and its result type. See Note [Matches on a recursive call].
+-}
+inductionCalls :: Problem -> [(Text, Type)]
+inductionCalls problem = case problemInduction problem of
+    Just (Induction component clause)
+        | isNothing (equalitySides (componentResult component)) ->
+            [ ( Text.unwords (componentName component : names)
+              , normalType equations (substituteType substitution (componentResult component))
+              )
+            | let binders = Set.fromList ([name | Foreach name _ <- componentParameters component] <> componentTypeVariables component)
+            , (names, substitution) <- choose binders emptySubstitution (componentParameters component)
+            , decreases (map (Just . IVar) names) clause
+            ]
+    _ -> []
+  where
+    equations = problemEquations problem
+    choose binders substitution parameters = case parameters of
+        [] -> [([], substitution)]
+        parameter : rest ->
+            [ (name : names, substitution'')
+            | (name, scoped) <- Map.toList (problemScope problem)
+            , Just substitution' <- [bind binders substitution parameter name (normalType equations scoped)]
+            , (names, substitution'') <- choose binders substitution' rest
+            ]
+    bind binders substitution parameter name scoped = case parameter of
+        Foreach binder typ -> do
+            matched <- matchType binders substitution typ scoped
+            pure matched{substitutionIndices = Map.insert binder (IVar name) (substitutionIndices matched)}
+        Argument typ -> matchType binders substitution typ scoped
 
 {- | The most candidates of a branch that the splits of a variable use, and
 the most splits of a variable. See Note [Alternatives of a split].
@@ -1701,8 +1764,8 @@ the branch. The constructor's result unifies with the type of the variable,
 with the constructor's variables and the index variables of the scope
 flexible; a clash makes the branch impossible, and Nothing. The unifier and
 the pattern then replace their variables in the goal, the scope, the
-hypotheses, and the clause arguments of the induction hypothesis. See Note
-[Case splits].
+hypotheses, and the clause arguments of the induction hypothesis. A field of
+an equality type is a hypothesis of the branch. See Note [Case splits].
 -}
 splitBranch :: Problem -> Name -> Type -> Name -> Maybe (Index, Problem)
 splitBranch problem variable typ constructor = do
@@ -1730,17 +1793,14 @@ splitBranch problem variable typ constructor = do
                 { substitutionIndices =
                     Map.insert variable value (Map.map (substituteIndex dependent) (substitutionIndices unifier)) <> dependent
                 }
-        refine = resolveType refinement
-        fieldTypes = [refine (renamed fieldType) | (_, fieldType) <- fields]
+        fieldTypes = [resolveType refinement (renamed fieldType) | (_, fieldType) <- fields]
+        (equalities, others) = partition (isJust . equalitySides . snd) (zip fieldNames fieldTypes)
+        refined = refineProblem refinement problem{problemScope = Map.delete variable scope}
     pure
         ( value
-        , problem
-            { problemScope = Map.fromList (zip fieldNames fieldTypes) <> Map.map refine (Map.delete variable scope)
-            , problemHypotheses = [(name, refine hypothesis) | (name, hypothesis) <- problemHypotheses problem]
-            , problemInduction =
-                (\induction -> induction{inductionArguments = map (resolveIndex refinement) (inductionArguments induction)})
-                    <$> problemInduction problem
-            , problemGoal = refine (problemGoal problem)
+        , refined
+            { problemScope = Map.fromList others <> problemScope refined
+            , problemHypotheses = equalities <> problemHypotheses refined
             }
         )
   where

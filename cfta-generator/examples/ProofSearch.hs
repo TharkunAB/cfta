@@ -1095,7 +1095,8 @@ leAntisymHole =
             [Argument (le (var "m") (var "n")), Argument (le (var "n") (var "m"))]
             (var "m" =~ var "n")
 
--- A negation from a match on Refl.
+-- A negation from a match on Refl, and the step case of a decision
+-- procedure: a match on the recursive call.
 decisionHoles :: [Hole]
 decisionHoles =
     [ Hole
@@ -1106,10 +1107,15 @@ decisionHoles =
             ((suc (var "m") =~ suc (var "n")) `functionOf` void)
         )
         (First "\\Refl -> neq Refl")
+    , Hole
+        "decEqNat (Succ m) (Succ n) = _"
+        (decisionProblem [] (Just (Induction decEqNat [suc (var "m"), suc (var "n")])) (dec (suc (var "m") =~ suc (var "n"))))
+        (FirstSplit "case decEqNat m n of { Yes r1 -> Yes (case r1 of Refl -> Refl); No r1 -> No (\\Refl -> r1 Refl) }")
     ]
   where
     void = TCon "Void" []
     dec p = TCon "Dec" [p]
+    decEqNat = Component "decEqNat" [] [Foreach "m" nat, Foreach "n" nat] (dec (var "m" =~ var "n"))
     decisionProblem scope =
         Problem
             equations
