@@ -1,9 +1,10 @@
-{-# LANGUAGE DataKinds, ExperimentalDependentTypes, GADTs, TypeOperators #-}
+{-# LANGUAGE DataKinds, EmptyCase, ExperimentalDependentTypes, GADTs, LambdaCase, TypeOperators #-}
 {-# OPTIONS_GHC -fplugin=Data.CFTA.GHC.Dependent #-}
 -- | Holes for the PiTA plugin. check.sh compares the fits with PiTAHoles.golden.
 module PiTAHoles where
 
 import Data.Kind (Type)
+import Data.Void (Void)
 import Data.Type.Equality (sym)
 import HaskLib hiding (plusZero)
 
@@ -54,3 +55,17 @@ plusZeroLoop m = _
 leAntisym :: LE m n -> LE n m -> m :~: n
 leAntisym ZleN ZleN = Refl
 leAntisym (SleS p) (SleS q) = _
+
+-- A decision: the equality of different constructors has no value, so its
+-- negation is an empty case.
+data Dec p where
+    Yes :: p -> Dec p
+    No :: (p -> Void) -> Dec p
+
+decEqNat :: foreach (m :: Nat) -> foreach (n :: Nat) -> Dec (m :~: n)
+decEqNat Zero Zero = Yes Refl
+decEqNat Zero (Succ n) = _
+decEqNat (Succ m) Zero = No (\case {})
+decEqNat (Succ m) (Succ n) = case decEqNat m n of
+    Yes Refl -> Yes Refl
+    No different -> No (\Refl -> different Refl)
