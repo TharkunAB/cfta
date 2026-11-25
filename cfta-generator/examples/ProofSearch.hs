@@ -9,12 +9,15 @@ each derivation proves, and the example fails when it is not the goal.
 -}
 module Main (main) where
 
-import Control.Monad (forM_, unless)
+import Control.Applicative ((<|>))
+import Control.Exception (evaluate)
+import Control.Monad (foldM, forM_, unless, when)
 import qualified Data.Map.Strict as Map
-import Data.Maybe (listToMaybe)
+import qualified Data.Set as Set
 import Data.Text (Text)
 import qualified Data.Text as Text
 import qualified Data.Text.IO as Text
+import GHC.Clock (getMonotonicTime)
 import System.Exit (exitFailure)
 import System.IO (BufferMode (LineBuffering), hSetBuffering, stdout)
 
@@ -154,20 +157,34 @@ lengthReverseOnto =
         [("xs", list), ("acc", list)]
         (size (reverseOnto (var "xs") (var "acc")) =~ plus (size (var "xs")) (size (var "acc")))
 
+{- | A lemma with a proof parameter and implicit variables: congruence on
+the left argument of 'plus'.
+-}
+plusCongLeft :: Component
+plusCongLeft =
+    Component
+        "plusCongLeft"
+        ["m", "k", "n"]
+        [Argument (var "m" =~ var "k")]
+        (plus (var "m") (var "n") =~ plus (var "k") (var "n"))
+
+-- | Whether a candidate must come first, or among the first three.
+data Expect = First Text | Among Text | Nothing'
+
 -- | A hole: its name, its problem, and a fit that the search must find.
-data Hole = Hole Text Problem Text
+data Hole = Hole Text Problem Expect
 
 -- | A hole in a clause of a definition, with the clause's dependent arguments.
 inClause :: Component -> [Index] -> [(Name, Type)] -> [Component] -> Text -> Hole
 inClause definition arguments scope lemmas expected =
-    Hole (renderClause definition arguments) problem expected
+    Hole (renderClause definition arguments) problem (First expected)
   where
     parameters = [name | Foreach name _ <- componentParameters definition]
     goal = substituteType (Substitution (Map.fromList (zip parameters arguments)) Map.empty) (componentResult definition)
     problem = Problem equations schemes (Map.fromList scope) lemmas [] (Just (Induction definition arguments)) goal
 
 -- | A hole outside an induction, with hypotheses in scope.
-outside :: Text -> [(Name, Type)] -> [Component] -> [(Name, Type)] -> Type -> Text -> Hole
+outside :: Text -> [(Name, Type)] -> [Component] -> [(Name, Type)] -> Type -> Expect -> Hole
 outside name scope lemmas hypotheses goal = Hole name (Problem equations schemes (Map.fromList scope) lemmas hypotheses Nothing goal)
 
 renderClause :: Component -> [Index] -> Text
@@ -186,8 +203,8 @@ holes =
         [lengthZip, lengthAppend, plusZero]
         []
         (size (zipList (var "xs") (var "ys")) =~ minSize (size (var "xs")) (size (var "ys")))
-        "lengthZip xs ys"
-    , outside "plusZeroAt k = _" (nats ["k"]) [plusZero, plusSucc] [] (plus (var "k") zero =~ var "k") "plusZero k"
+        (First "lengthZip xs ys")
+    , outside "plusZeroAt k = _" (nats ["k"]) [plusZero, plusSucc] [] (plus (var "k") zero =~ var "k") (First "plusZero k")
     , inClause plusZero [zero] [] [] "Refl"
     , inClause plusZero [suc (var "m")] (nats ["m"]) [] "case plusZero m of Refl -> Refl"
     , inClause plusComm [var "m", zero] (nats ["m"]) [plusZero, plusSucc] "plusZero m"
@@ -221,105 +238,192 @@ holes =
         [plusAssoc]
         []
         (plus (plus (var "m") (var "n")) (plus (var "p") (var "q")) =~ plus (plus (var "m") (plus (var "n") (var "p"))) (var "q"))
-        ""
+        (First "case plusAssoc (plus m n) p q of Refl -> case plusAssoc m n p of Refl -> Refl")
     , outside
         "succOf h = _"
         (nats ["a", "b", "c"])
         []
         [("h", plus (var "a") (var "b") =~ var "c")]
         (suc (plus (var "a") (var "b")) =~ suc (var "c"))
-        "case h of Refl -> Refl"
+        (First "case h of Refl -> Refl")
+    , outside
+        "dropZero m n = _"
+        (nats ["m", "n"])
+        [plusZero, plusCongLeft]
+        []
+        (plus (plus (var "m") zero) (var "n") =~ plus (var "m") (var "n"))
+        (Among "plusCongLeft (plusZero m)")
     ]
 
 -- | A goal without a proof from the lemmas: the search must end without a candidate.
 unprovable :: Hole
-unprovable = outside "plusLeft m n = _" (nats ["m", "n"]) [plusZero, plusSucc] [] (plus (var "m") (var "n") =~ var "m") ""
+unprovable = outside "plusLeft m n = _" (nats ["m", "n"]) [plusZero, plusSucc] [] (plus (var "m") (var "n") =~ var "m") Nothing'
 
-{- | The equation that a derivation proves, by a check that does not use the
-automaton: the uses are looked up again, and Trans and Cong are checked
-against their children.
+{- | Whether a derivation proves the equation of the two sides, by a check
+that does not use the automaton. A use matches the two sides with its two
+sides and checks its proofs against its parameters. A Trans gets its middle
+term from 'rightOf'. A Cong checks the arguments at its positions.
 -}
 proves :: Problem -> Derivation -> (Index, Index) -> Bool
 proves problem derivation (left, right) = case derivation of
     Node Refl [] -> left == right
-    Node Trans [first, second] -> any (\middle -> proves problem first (left, middle) && proves problem second (middle, right)) (middlesOf first)
-    Node (Cong source positions) children ->
-        source == left
-            && length positions == length children
-            && case (left, right) of
-                (ICon c ls, ICon c' rs) -> c == c' && congruent ls rs positions children
-                (ICall f ls, ICall f' rs) -> f == f' && congruent ls rs positions children
-                _ -> False
-    Node (Use _ name arguments direction) _ -> case lookupRule name of
-        Just (parameters, conclusion) ->
-            let bindings = Map.fromList (zip parameters arguments)
-                normal side = normalForm (problemEquations problem) (substituteIndex bindings side)
-                (l, r) = conclusion
-                (l', r') = (normal l, normal r)
-             in case direction of
-                    Forward -> (l', r') == (left, right)
-                    Backward -> (r', l') == (left, right)
+    Node Trans [first, second] -> case rightOf problem first left of
+        Just middle -> proves problem first (left, middle) && proves problem second (middle, right)
+        Nothing -> False
+    Node (Cong source positions) children -> case (left, right) of
+        (ICon c ls, ICon c' rs) -> source == left && c == c' && congruent ls rs positions children
+        (ICall f ls, ICall f' rs) -> source == left && f == f' && congruent ls rs positions children
+        _ -> False
+    Node (Use _ name arguments direction) children -> case lookupRule problem name of
+        Just (parameters, implicits, (l, r), proofs) ->
+            let (sideLeft, sideRight) = if direction == Forward then (l, r) else (r, l)
+                binders = Set.fromList (parameters <> implicits)
+                explicit = Substitution (Map.fromList (zip parameters arguments)) Map.empty
+                bound = do
+                    first <- matchIndex binders explicit sideLeft left <|> complete binders explicit sideLeft
+                    matchIndex binders first sideRight right <|> complete binders first sideRight
+             in case bound of
+                    Just substitution ->
+                        normal problem substitution sideLeft == left
+                            && normal problem substitution sideRight == right
+                            && length proofs == length children
+                            && and
+                                [ maybe
+                                    False
+                                    (proves problem child)
+                                    (sidesOf (TCon ":~:" [TIndex (normal problem substitution pl), TIndex (normal problem substitution pr)]))
+                                | (proof, child) <- zip proofs children
+                                , Just (pl, pr) <- [sidesOf proof]
+                                ]
+                    Nothing -> False
         Nothing -> False
     _ -> False
   where
     congruent ls rs positions children =
         length ls == length rs
+            && length positions == length children
             && and [l == r | (i, l, r) <- zip3 [0 :: Int ..] ls rs, i `notElem` positions]
             && and [proves problem child (ls !! i, rs !! i) | (i, child) <- zip positions children]
-    -- The middle of a Trans is the right side of its first child.
-    middlesOf first = case first of
-        Node (Use _ name arguments direction) _ -> case lookupRule name of
-            Just (parameters, (l, r)) ->
-                let normal side = normalForm (problemEquations problem) (substituteIndex (Map.fromList (zip parameters arguments)) side)
-                 in [if direction == Forward then normal r else normal l]
-            Nothing -> []
-        Node (Cong source positions) children -> case source of
-            ICon c ls -> [ICon c (replaceAt ls positions children)]
-            ICall f ls -> [ICall f (replaceAt ls positions children)]
-            _ -> []
-        Node Trans [_, second] -> middlesOf second
-        _ -> []
-    replaceAt ls positions children =
-        [ maybe l (\child -> case middlesOf child of [m] -> m; _ -> l) (lookup i (zip positions children))
-        | (i, l) <- zip [0 :: Int ..] ls
-        ]
-    lookupRule name =
-        case [ c
-             | c <- problemLemmas problem <> maybe [] (pure . inductionComponent) (problemInduction problem)
-             , componentName c == name
-             ] of
-            c : _ -> do
-                sides <- sidesOf (componentResult c)
-                pure ([p | Foreach p _ <- componentParameters c], sides)
-            [] -> do
-                typ <- lookup name (problemHypotheses problem)
-                sides <- sidesOf typ
-                pure ([], sides)
-    sidesOf typ = case typ of
-        TCon ":~:" [TIndex l, TIndex r] -> Just (l, r)
-        _ -> Nothing
+    complete binders substitution side
+        | all (`Map.member` substitutionIndices substitution) (Set.filter (`Set.member` binders) (variables side)) =
+            Just substitution
+        | otherwise = Nothing
+
+-- | A side of a rule under bindings, in normal form.
+normal :: Problem -> Substitution -> Index -> Index
+normal problem substitution side = normalForm (problemEquations problem) (substituteIndex (substitutionIndices substitution) side)
+
+-- | The variables of an index term, also the functions that it calls.
+variables :: Index -> Set.Set Name
+variables index = case index of
+    IVar v -> Set.singleton v
+    ICon _ xs -> Set.unions (map variables xs)
+    ICall f xs -> Set.insert f (Set.unions (map variables xs))
+
+-- | The sides of an equality type.
+sidesOf :: Type -> Maybe (Index, Index)
+sidesOf typ = case typ of
+    TCon ":~:" [TIndex l, TIndex r] -> Just (l, r)
+    _ -> Nothing
+
+{- | The explicit parameters, the implicit variables, the conclusion, and the
+proof parameters of a lemma, the induction hypothesis, or a hypothesis.
+-}
+lookupRule :: Problem -> Name -> Maybe ([Name], [Name], (Index, Index), [Type])
+lookupRule problem name =
+    case [ c
+         | c <- problemLemmas problem <> maybe [] (pure . inductionComponent) (problemInduction problem)
+         , componentName c == name
+         ] of
+        c : _ -> do
+            sides <- sidesOf (componentResult c)
+            pure
+                ( [p | Foreach p _ <- componentParameters c]
+                , componentTypeVariables c
+                , sides
+                , [t | Argument t <- componentParameters c]
+                )
+        [] -> do
+            typ <- lookup name (problemHypotheses problem)
+            sides <- sidesOf typ
+            pure ([], [], sides, [])
+
+{- | What a derivation rewrites an index term into, by a check that does not
+use the automaton: a use matches the term with its side and gives its other
+side, a Cong rewrites the arguments of the term at its positions, a Trans
+composes its two children, and Refl leaves the term. A use binds the
+variables that its side does not bind from the proofs of its parameters.
+-}
+rightOf :: Problem -> Derivation -> Index -> Maybe Index
+rightOf problem derivation left = case derivation of
+    Node Refl [] -> Just left
+    Node Trans [first, second] -> rightOf problem first left >>= rightOf problem second
+    Node (Cong source positions) children
+        | source == left && length positions == length children -> case left of
+            ICon c ls -> ICon c <$> rewriteAt ls positions children
+            ICall f ls -> ICall f <$> rewriteAt ls positions children
+            _ -> Nothing
+    Node (Use _ name arguments direction) children -> do
+        (parameters, implicits, (l, r), proofs) <- lookupRule problem name
+        let (side, other) = if direction == Forward then (l, r) else (r, l)
+            explicit = Substitution (Map.fromList (zip parameters arguments)) Map.empty
+            binders = Set.fromList (parameters <> implicits)
+            bindProof substitution (proof, child) = do
+                (proofLeft, proofRight) <- sidesOf proof
+                end <- rightOf problem child (normal problem substitution proofLeft)
+                matchIndex binders substitution proofRight end
+        -- The raw side matches, so that a binder and a scope variable with
+        -- one name stay apart.
+        matched <- matchIndex binders explicit side left <|> ifComplete explicit binders side
+        bound <- foldM bindProof matched (zip proofs children)
+        let unbound = Set.filter (`Map.notMember` substitutionIndices bound) (Set.filter (`Set.member` binders) (variables other))
+        if normal problem bound side == left && Set.null unbound then Just (normal problem bound other) else Nothing
+    _ -> Nothing
+  where
+    -- A side whose variables all have bindings needs no match: its normal
+    -- form decides.
+    ifComplete substitution binders side
+        | all (`Map.member` substitutionIndices substitution) (Set.filter (`Set.member` binders) (variables side)) =
+            Just substitution
+        | otherwise = Nothing
+    rewriteAt ls positions children =
+        sequence
+            [ maybe (Just l) (\child -> rightOf problem child l) (lookup i (zip positions children))
+            | (i, l) <- zip [0 :: Int ..] ls
+            ]
 
 main :: IO ()
 main = do
     hSetBuffering stdout LineBuffering
-    failures <- fmap concat . mapM run $ holes
-    let Hole name problem _ = unprovable
-        found = take 1 (candidates defaultLimits problem)
-    Text.putStrLn name
-    Text.putStrLn ("    " <> maybe "no candidate, as expected" ("UNEXPECTED: " <>) (listToMaybe found))
-    unless (null found && null failures) $ do
+    failures <- fmap concat . mapM run $ holes <> [unprovable]
+    unless (null failures) $ do
         mapM_ Text.putStrLn failures
         exitFailure
   where
-    run (Hole name problem expected) = do
+    run (Hole name problem expect) = do
+        start <- getMonotonicTime
         let goal = case problemGoal problem of
                 TCon ":~:" [TIndex l, TIndex r] -> (normalForm equations l, normalForm equations r)
                 _ -> error "not an equality"
-            unsound = [renderDerivation d | d <- take 30 (derivations defaultLimits problem), not (proves problem d goal)]
+            found = search defaultLimits problem
+            unsound = [renderDerivation d | d <- take 30 (searchDerivations found), not (proves problem d goal)]
             texts = take 3 (candidates defaultLimits problem)
+        _ <- evaluate (length unsound + sum (map Text.length texts))
+        end <- getMonotonicTime
         Text.putStrLn name
         forM_ texts $ \text -> Text.putStrLn ("    " <> text)
+        when (null texts) $ Text.putStrLn "    no candidate"
+        Text.putStrLn
+            $ Text.pack
+            $ "    -- "
+                <> show (searchStates found)
+                <> " states"
+                <> (if searchTruncated found then ", truncated" else "")
+                <> ", "
+                <> show (round ((end - start) * 1000) :: Int)
+                <> " ms"
         pure $
-            [name <> ": unsound derivation " <> text | text <- unsound]
-                <> [name <> ": the first candidate is not " <> expected | expected /= "", take 1 texts /= [expected]]
-                <> [name <> ": no candidate" | null texts]
+            [name <> ": unsound derivation " <> text | text <- unsound] <> case expect of
+                First expected -> [name <> ": the first candidate is not " <> expected | take 1 texts /= [expected]]
+                Among expected -> [name <> ": no candidate " <> expected | expected `notElem` texts]
+                Nothing' -> [name <> ": a candidate for a goal without a proof" | not (null texts)]
