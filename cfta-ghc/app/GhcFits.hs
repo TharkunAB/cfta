@@ -51,12 +51,12 @@ import Text.Read (readMaybe)
 
 import Data.CFTA.GHC.Fits
 import Data.CFTA.GHC.Internal.Check (Counters (..))
+import Data.CFTA.GHC.Internal.Compat (splitFunctionType, splitSigma)
 import Data.CFTA.GHC.Rank (Ranking (..), defaultRanking, holeState, rankedFits, rankingModel)
 import Data.CFTA.GHC.Session
 import Data.CFTA.Gen.Synthesis (renderProgram)
 import Decision.Ollama (Ollama (..))
 import GHC.Core.Multiplicity (scaledThing)
-import GHC.Tc.Utils.TcType (tcSplitFunTys, tcSplitNestedSigmaTys)
 import GHC.Utils.Outputable (showPprUnsafe)
 
 -- | The command line: the imports, the packages, the options, and the signature.
@@ -120,8 +120,8 @@ main = do
                 case typed of
                     Nothing -> hPutStrLn stderr ("GHC does not accept the signature " <> signature) >> exitFailure
                     Just typ -> do
-                        let (_, _, rho) = tcSplitNestedSigmaTys typ
-                            (parameters, result) = tcSplitFunTys rho
+                        let (_, _, rho) = splitSigma typ
+                            (parameters, result) = splitFunctionType rho
                             used = Set.fromList (map candidateName candidates)
                             names =
                                 take

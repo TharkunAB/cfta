@@ -37,6 +37,7 @@ import Data.Word (Word64)
 import GHC.Clock (getMonotonicTimeNSec)
 
 import Data.CFTA.GHC.Internal.Check
+import Data.CFTA.GHC.Internal.Compat (splitFunctionType, splitSigma)
 import Data.CFTA.Gen.Synthesis.States (Goals (..), Refinement (..))
 import GHC.Core.Multiplicity (scaledThing)
 import GHC.Core.TyCo.FVs (tyCoVarsOfTypes)
@@ -44,7 +45,7 @@ import GHC.Core.TyCo.Rep (Type (..))
 import GHC.Core.Type (expandTypeSynonyms, splitVisibleFunTy_maybe, tcSplitTyConApp_maybe)
 import GHC.Tc.Types.Constraint (emptyWC)
 import GHC.Tc.Utils.Monad (TcM, liftZonkM)
-import GHC.Tc.Utils.TcType (isMetaTyVar, tcSplitFunTys, tcSplitNestedSigmaTys)
+import GHC.Tc.Utils.TcType (isMetaTyVar)
 import GHC.Tc.Zonk.TcType (zonkTcType)
 import GHC.Types.Unique (getKey, getUnique)
 import GHC.Types.Var (TyVar, isTcTyVar)
@@ -126,7 +127,7 @@ whose rest is a concrete type and not a function takes no more children.
 entries :: Int -> Type -> [(Int, Head)]
 entries most typ = go 0 rho
   where
-    (bound, _, rho) = tcSplitNestedSigmaTys (expandTypeSynonyms typ)
+    (bound, _, rho) = splitSigma (expandTypeSynonyms typ)
     go k rest
         | k > most = []
         | Just (_, result) <- splitVisibleFunTy_maybe rest = (k, headOf bound rest) : go (k + 1) result
@@ -158,6 +159,6 @@ anyResult typ = case result of
     TyVarTy variable -> variable `elem` bound && not (variable `elemVarSet` tyCoVarsOfTypes parameters)
     _ -> False
   where
-    (bound, _, rho) = tcSplitNestedSigmaTys (expandTypeSynonyms typ)
-    (scaled, result) = tcSplitFunTys rho
+    (bound, _, rho) = splitSigma (expandTypeSynonyms typ)
+    (scaled, result) = splitFunctionType rho
     parameters = map scaledThing scaled

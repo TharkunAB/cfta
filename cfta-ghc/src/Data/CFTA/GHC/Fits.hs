@@ -144,6 +144,21 @@ import Data.CFTA.GHC.Erase (
     typeHeads,
  )
 import Data.CFTA.GHC.Internal.Check
+import Data.CFTA.GHC.Internal.Compat (
+    alphaTy,
+    betaTy,
+    boundVariable,
+    constructorType,
+    eqClassKey,
+    foldableClassKey,
+    functionType,
+    liftedTypeKind,
+    listTyCon,
+    ordClassKey,
+    showClassKey,
+    splitSigma,
+    traversableClassKey,
+ )
 import Data.CFTA.GHC.NormalForm (NormalForm, mentions, normalForm, termOfId)
 import Data.CFTA.GHC.States (holeGoals)
 import Data.CFTA.Gen.Synthesis (Defaulting (..), Domain (..), Encoding (..), Program (..))
@@ -163,12 +178,8 @@ import Data.CFTA.Gen.Synthesis.Walk (
     walk,
  )
 import qualified Data.CFTA.Gen.Synthesis.Walk as Walk
-import GHC.Builtin.Names (eqClassName, foldableClassName, ordClassName, showClassName, traversableClassName)
-import GHC.Builtin.Types (liftedTypeKind, listTyCon)
-import GHC.Builtin.Types.Prim (alphaTy, betaTy)
-import GHC.Core.Class (className)
 import GHC.Core.ConLike (ConLike (RealDataCon))
-import GHC.Core.DataCon (dataConName, dataConNonlinearType, dataConWrapId)
+import GHC.Core.DataCon (dataConName, dataConWrapId)
 import GHC.Core.InstEnv (instanceSig, lookupInstEnv, nullUnifiers)
 import GHC.Core.Predicate (getClassPredTys_maybe, mkClassPred)
 import GHC.Core.TyCo.Compare (eqType)
@@ -181,7 +192,6 @@ import GHC.Core.Type (
     mkTyConApp,
     mkTyVarTy,
     mkTyVarTys,
-    mkVisFunTyMany,
     splitAppTys,
     splitTyConApp_maybe,
     substTheta,
@@ -201,6 +211,7 @@ import GHC.Tc.Utils.TcType (TcLevel, TcTyVar, mkSpecSigmaTy, tcSplitNestedSigmaT
 import GHC.Types.Id (Id, idType, isDataConWorkId_maybe, isDataConWrapId_maybe)
 import GHC.Types.Name (Name, getName, getOccString, isExternalName, nameModule_maybe)
 import GHC.Types.TyThing (TyThing (AConLike, AnId))
+import GHC.Types.Unique (getUnique)
 import GHC.Types.Unique.Set (nonDetEltsUniqSet, unionManyUniqSets)
 import GHC.Types.Var (EvVar, isTyVar, tyVarKind)
 import GHC.Types.Var.Set (elemVarSet)
@@ -248,14 +259,14 @@ data Candidate = Candidate
 {- | An identifier as a candidate with the given text, which can head an
 application and is not required. A data constructor's arrows are linear in
 its identifier's type (@a %1 -> [a] %1 -> [a]@), so its candidate has the
-type with unrestricted arrows, 'dataConNonlinearType', as GHC's own hole
+type with unrestricted arrows, 'constructorType', as GHC's own hole
 fits use. The origin of a data constructor is the constructor's name.
 -}
 candidateFromId :: Text -> Id -> Candidate
 candidateFromId name identifier = Candidate name typ True False (Just origin)
   where
     constructor = isDataConWrapId_maybe identifier <|> isDataConWorkId_maybe identifier
-    typ = maybe (idType identifier) dataConNonlinearType constructor
+    typ = maybe (idType identifier) constructorType constructor
     origin = maybe (getName identifier) dataConName constructor
 
 -- | The options of a search.
@@ -610,7 +621,7 @@ streamFits options hole candidates goal accept = do
                 , all ((`eqType` liftedTypeKind) . tyVarKind) (tyConTyVars constructor)
                 , tyConResKind constructor `eqType` liftedTypeKind
                 ]
-            function = mkVisFunTyMany alphaTy betaTy
+            function = functionType [alphaTy] betaTy
             holds classes typ = all (\cls -> mayHold environment instances (mkClassPred cls [typ])) classes
             matches classes typ = all (\cls -> let (found, _, _) = lookupInstEnv False instances cls [typ] in not (null found)) classes
             -- The classes that the context of the instance of each class puts
@@ -631,7 +642,8 @@ streamFits options hole candidates goal accept = do
                 requiredOn cls argument = case lookupInstEnv False instances cls [typ] of
                     ([(instance', matched)], unifiers, _)
                         | nullUnifiers unifiers ->
-                            let (variables, theta, _, _) = instanceSig instance'
+                            let (binders, theta, _, _) = instanceSig instance'
+                                variables = map boundVariable binders
                                 substitution = zipTvSubst variables [fromMaybe (mkTyVarTy variable) found | (variable, found) <- zip variables matched]
                              in [ cls'
                                 | predicate <- substTheta substitution theta
@@ -679,10 +691,10 @@ streamFits options hole candidates goal accept = do
     defaulted = optionCurried options && optionOnlyDefaulted options
     defaulting = if defaulted then OnlyDefault else AnyHead
     defaults key = maybe False (\classes -> null classes || any interactive classes) (Map.lookup key curriedKeys)
-    interactive cls = className cls `elem` [showClassName, eqClassName, ordClassName, foldableClassName, traversableClassName]
+    interactive cls = getUnique cls `elem` [showClassKey, eqClassKey, ordClassKey, foldableClassKey, traversableClassKey]
     -- A candidate's type without its foralls and contexts, so that its heads
     -- are visible (Maybe in the type of lookup).
-    body typ = let (_, _, rho) = tcSplitNestedSigmaTys typ in rho
+    body typ = let (_, _, rho) = splitSigma typ in rho
     -- Hectare's pruning rules, with the names of every specialization.
     avoid erased =
         [ (concatMap (specializedNames erased) heads, concatMap (specializedNames erased) <$> arguments)
@@ -827,9 +839,9 @@ specializations environment heads typ
     | null higher = pure []
     | otherwise = fmap catMaybes . forM (mapM (const heads) higher) $ \choice -> do
         let instantiate = substTyWith higher choice
-            remaining = filter (`notElem` higher) variables
+            remaining = filter ((`notElem` higher) . boundVariable) variables
             theta' = map instantiate theta
-            closed = [predicate | predicate <- theta', not (any (`elemVarSet` tyCoVarsOfType predicate) remaining)]
+            closed = [predicate | predicate <- theta', not (any (`elemVarSet` tyCoVarsOfType predicate) (map boundVariable remaining))]
         solved <- entails environment closed
         pure (if solved then Just (mkSpecSigmaTy remaining theta' (instantiate rho)) else Nothing)
   where

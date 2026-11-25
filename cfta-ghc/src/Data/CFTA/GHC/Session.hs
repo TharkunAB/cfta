@@ -49,6 +49,7 @@ import System.Environment (lookupEnv)
 import System.Process (readProcess)
 
 import Data.CFTA.GHC.Fits (Candidate (..), Fit, Options, Statistics, TypedHole, candidateFromId, holeFor, streamFits)
+import Data.CFTA.GHC.Internal.Compat (consDataCon, interpreter, nilDataCon, runInteractive, skolemise, tupleDataCon)
 import GHC (
     Ghc,
     HValue,
@@ -71,26 +72,20 @@ import GHC (
     setContext,
     setSessionDynFlags,
  )
-import GHC.Builtin.Types (consDataCon, nilDataCon, tupleDataCon)
 import GHC.Core.ConLike (ConLike (RealDataCon))
 import GHC.Core.DataCon (dataConWrapId)
-import GHC.Core.Multiplicity (scaledThing)
-import GHC.Core.Type (Type, mkScaledFunTys)
-import GHC.Driver.Backend (interpreterBackend)
+import GHC.Core.Type (Type, splitVisibleFunTy_maybe)
 import GHC.Driver.DynFlags (DynFlags (..), GhcLink (LinkInMemory))
 import GHC.Driver.Env (hsc_logger)
 import qualified GHC.Driver.Monad as Driver
-import GHC.Tc.Module (runTcInteractive)
 import GHC.Tc.Types.Origin (SkolemInfoAnon (RuntimeUnkSkol), mkSkolemInfo)
-import GHC.Tc.Utils.Instantiate (topSkolemise)
 import GHC.Tc.Utils.Monad (TcM, getTcLevel)
-import GHC.Tc.Utils.TcType (pushTcLevel, tcSplitFunTys)
+import GHC.Tc.Utils.TcType (pushTcLevel)
 import GHC.Types.Basic (Boxity (Boxed))
 import GHC.Types.Id (Id)
 import GHC.Types.Name (Name, getName, isSymOcc, nameOccName, occNameString)
 import GHC.Types.SourceError (handleSourceError)
 import GHC.Types.SrcLoc (noLoc)
-import GHC.Types.Var (binderVar)
 
 -- | A running GHC session.
 newtype Session = Session Driver.Session
@@ -140,7 +135,7 @@ withSessionOptions options imports action = do
         flags <- getSessionDynFlags
         logger <- hsc_logger <$> getSession
         let compiling
-                | sessionCompile options = flags{backend = interpreterBackend, ghcLink = LinkInMemory}
+                | sessionCompile options = flags{backend = interpreter, ghcLink = LinkInMemory}
                 | otherwise = flags
             arguments =
                 ["-w", "-XQuantifiedConstraints", "-fno-ignore-interface-pragmas"]
@@ -218,7 +213,7 @@ accepts session expression = isJust <$> typeOfExpression session expression
 inTypechecker :: Session -> TcM a -> IO (Maybe a)
 inTypechecker session action = inSession session $ do
     environment <- getSession
-    snd <$> liftIO (runTcInteractive environment action)
+    liftIO (runInteractive environment action)
 
 {- | Stream the fits of a signature: 'streamFits' on the hole of
 'inSignatureHole', with the signature's arguments as required candidates
@@ -240,15 +235,20 @@ inSignatureHole ::
 inSignatureHole session candidates signature arguments search =
     inTypechecker session $ do
         information <- mkSkolemInfo RuntimeUnkSkol
-        (_, skolems, givens, rho) <- topSkolemise information signature
+        (skolems, givens, rho) <- skolemise information signature
         -- The skolems are one level deeper than the current level.
         level <- pushTcLevel <$> getTcLevel
-        hole <- holeFor level (map (binderVar . snd) skolems) givens
-        let (parameters, result) = tcSplitFunTys rho
-            arity = length arguments
-            required = [Candidate name (scaledThing parameter) True True Nothing | (name, parameter) <- zip arguments parameters]
-            goal = mkScaledFunTys (drop arity parameters) result
+        hole <- holeFor level skolems givens
+        let (parameters, goal) = split (length arguments) rho
+            required = [Candidate name parameter True True Nothing | (name, parameter) <- zip arguments parameters]
         search hole (candidates <> required) goal
+  where
+    -- The types of the first arguments of a function type, and the rest of the type.
+    split :: Int -> Type -> ([Type], Type)
+    split count typ = case splitVisibleFunTy_maybe typ of
+        Just (argument, result)
+            | count > 0 -> let (arguments', rest) = split (count - 1) result in (argument : arguments', rest)
+        _ -> ([], typ)
 
 -- | Add declarations to the interactive context, as GHCi does for a declaration at its prompt.
 declare :: Session -> String -> IO ()

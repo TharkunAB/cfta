@@ -55,21 +55,20 @@ module Data.CFTA.GHC.Erase (
     typeHeads,
 ) where
 
-import Data.List (nub, nubBy, sort)
+import Data.List (nub, nubBy, sort, unsnoc)
 import Data.Map.Strict (Map)
 import qualified Data.Map.Strict as Map
 import Data.Maybe (isJust)
 import Data.Text (Text)
 import qualified Data.Text as Text
 
+import Data.CFTA.GHC.Internal.Compat (liftedTypeKind, listTyCon, splitSigma, unitTyCon)
 import Data.CFTA.Gen.Synthesis (Type (..))
-import GHC.Builtin.Types (liftedTypeKind, listTyCon, unitTyCon)
 import GHC.Core.Class (Class)
 import GHC.Core.Predicate (getClassPredTys_maybe)
 import GHC.Core.TyCo.Compare (eqType)
 import GHC.Core.TyCon (isBoxedTupleTyCon, tyConArity)
 import qualified GHC.Core.Type as GHC
-import GHC.Tc.Utils.TcType (tcSplitNestedSigmaTys)
 import GHC.Types.Name (getOccString)
 import GHC.Types.Var (TyVar, tyVarKind)
 
@@ -94,12 +93,12 @@ eraseCurried decided = eraseWith (Just decided)
 eraseWith :: Maybe (Class -> Bool) -> (TyVar -> Maybe Text) -> GHC.Type -> Maybe Type
 eraseWith decision rigid typ = go (Map.fromList (zip bound [0 :: Int ..])) body
   where
-    (bound, theta, body) = tcSplitNestedSigmaTys (GHC.expandTypeSynonyms typ)
+    (bound, theta, body) = splitSigma (GHC.expandTypeSynonyms typ)
     curried = isJust decision
     -- In the curried encoding, only a bound variable is a variable of kind
     -- \* -> *: a rigid one of the context stays a type constructor.
     containers
-        | curried = filter ((`eqType` headKind) . tyVarKind) bound
+        | curried = filter (isHeadKind . tyVarKind) bound
         | otherwise = listVariables theta
     go :: Map TyVar Int -> GHC.Type -> Maybe Type
     go names t
@@ -172,11 +171,11 @@ curriedClasses :: GHC.Type -> [(Text, [Class])]
 curriedClasses typ =
     [ (classKey classes, classes)
     | variable <- bound
-    , tyVarKind variable `eqType` headKind
+    , isHeadKind (tyVarKind variable)
     , let classes = classesOf theta variable
     ]
   where
-    (bound, theta, _) = tcSplitNestedSigmaTys (GHC.expandTypeSynonyms typ)
+    (bound, theta, _) = splitSigma (GHC.expandTypeSynonyms typ)
 
 {- | The bound type variables of kind @Type@ of a type with classes that the
 function decides, as 'eraseCurried' names them: the names of those classes,
@@ -190,7 +189,7 @@ typeClasses decided typ =
     , classes@(_ : _) <- [filter decided (classesOf theta variable)]
     ]
   where
-    (bound, theta, _) = tcSplitNestedSigmaTys (GHC.expandTypeSynonyms typ)
+    (bound, theta, _) = splitSigma (GHC.expandTypeSynonyms typ)
 
 -- | The classes of the constraints on one type variable alone in a context, each once.
 classesOf :: [GHC.PredType] -> TyVar -> [Class]
@@ -223,9 +222,9 @@ does not make lists: @f@ in the type of @fmap@ and @m@ in the type of
 @(>>=)@, not @t@ in the type of @length@.
 -}
 higherKinded :: GHC.Type -> [TyVar]
-higherKinded typ = [variable | variable <- bound, tyVarKind variable `eqType` headKind, variable `notElem` listVariables theta]
+higherKinded typ = [variable | variable <- bound, isHeadKind (tyVarKind variable), variable `notElem` listVariables theta]
   where
-    (bound, theta, _) = tcSplitNestedSigmaTys typ
+    (bound, theta, _) = splitSigma typ
 
 {- | The type heads of kind @Type -> Type@ in types, each once: @Maybe@ in
 @Maybe a@, @Either e@ in @Either e a@, @[]@ in @[a]@, and @f@ in @f a@.
@@ -236,14 +235,19 @@ typeHeads = nubBy eqType . concatMap (heads . GHC.expandTypeSynonyms)
     heads t
         | Just (argument, result) <- GHC.splitVisibleFunTy_maybe t = heads argument <> heads result
         | otherwise = case GHC.splitAppTys t of
-            (function, arguments@(_ : _)) ->
-                [head' | let head' = GHC.mkAppTys function (init arguments), GHC.typeKind head' `eqType` headKind]
-                    <> concatMap heads arguments
+            (function, arguments)
+                | Just (initial, _) <- unsnoc arguments ->
+                    [head' | let head' = GHC.mkAppTys function initial, isHeadKind (GHC.typeKind head')]
+                        <> concatMap heads arguments
             _ -> []
 
--- | The kind @Type -> Type@.
-headKind :: GHC.Kind
-headKind = GHC.mkVisFunTyMany liftedTypeKind liftedTypeKind
+{- | Whether a kind is @Type -> Type@. The Dependent Haskell fork of GHC
+gives each arrow a matchability, and this test ignores it.
+-}
+isHeadKind :: GHC.Kind -> Bool
+isHeadKind kind = case GHC.splitVisibleFunTy_maybe kind of
+    Just (argument, result) -> argument `eqType` liftedTypeKind && result `eqType` liftedTypeKind
+    Nothing -> False
 
 {- | Whether the result of a type is a type variable that no parameter has, as
 in @a@ and @a -> b@. With its class context erased, such a component (as

@@ -73,13 +73,21 @@ import qualified Data.Text as Text
 import Text.Read (readMaybe)
 
 import Data.CFTA.GHC.Fits
+import Data.CFTA.GHC.Internal.Compat (
+    consDataCon,
+    constructorType,
+    gHC_INTERNAL_BASE,
+    gHC_INTERNAL_ERR,
+    gHC_INTERNAL_UNSAFE_COERCE,
+    nilDataCon,
+    splitFunctionType,
+    tupleDataCon,
+ )
 import Data.CFTA.GHC.Rank (Ranking (..), defaultRanking, holeState, rankedFits, rankingModel)
 import Data.CFTA.Gen.Synthesis (Program (..))
 import Decision.Ollama (Ollama (..), unload)
-import GHC.Builtin.Names (gHC_INTERNAL_BASE, gHC_INTERNAL_ERR, gHC_INTERNAL_UNSAFE_COERCE)
-import GHC.Builtin.Types (consDataCon, nilDataCon, tupleDataCon)
 import GHC.Core.ConLike (ConLike (RealDataCon))
-import GHC.Core.DataCon (dataConName, dataConNonlinearType, dataConWrapId)
+import GHC.Core.DataCon (dataConName, dataConWrapId)
 import GHC.Core.Multiplicity (scaledMult, scaledThing)
 import GHC.Core.TyCo.FVs (tyCoVarsOfTypesList)
 import GHC.Core.Type (Type, isManyTy)
@@ -109,7 +117,7 @@ import GHC.Tc.Utils.Monad (
     writeTcRef,
  )
 import GHC.Tc.Utils.TcMType (readMetaTyVar)
-import GHC.Tc.Utils.TcType (MetaDetails (Flexi), isFlexi, isMetaTyVar, metaTyVarRef, tcSplitFunTys, tcSplitSigmaTy)
+import GHC.Tc.Utils.TcType (MetaDetails (Flexi), isFlexi, isMetaTyVar, metaTyVarRef, tcSplitSigmaTy)
 import GHC.Tc.Zonk.TcType (zonkTcType, zonkTcTypes)
 import GHC.Types.Basic (Boxity (Boxed))
 import GHC.Types.Id (Id, idMult, idName, idType)
@@ -254,7 +262,7 @@ fitsFor (PluginOptions options ranking) hole scope = case th_hole hole of
         typ <- liftZonkM (zonkTcType holeType)
         types <- liftZonkM (zonkTcTypes [typ' | (_, _, typ') <- found])
         let (variables, context, _) = tcSplitSigmaTy typ
-            (parameters, result) = tcSplitFunTys typ
+            (parameters, result) = splitFunctionType typ
             enclosing = definitionsHolding scope elements
             named = uniqueNames [(name, typ') | ((name, _, _), typ') <- zip found types, getOccString name `Set.notMember` enclosing]
             used = Set.fromList (map fst named)
@@ -334,7 +342,7 @@ lookupCandidate candidate = case candidate of
             Just ATcId{tct_id = identifier} -> trivial (name, identifier, idType identifier)
             Just (AGlobal (AnId identifier)) -> trivial (name, identifier, idType identifier)
             Just (AGlobal (AConLike (RealDataCon constructor))) ->
-                trivial (name, dataConWrapId constructor, dataConNonlinearType constructor)
+                trivial (name, dataConWrapId constructor, constructorType constructor)
             _ -> Nothing
     trivial found@(name, _, _)
         | nameModule_maybe name `elem` [Just gHC_INTERNAL_ERR, Just gHC_INTERNAL_UNSAFE_COERCE] = Nothing

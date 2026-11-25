@@ -92,18 +92,24 @@ import Data.Text (Text)
 import Data.Word (Word64)
 import GHC.Clock (getMonotonicTimeNSec)
 
-import GHC.Builtin.Names (
+import Data.CFTA.GHC.Internal.Compat (
+    ReportRedundantConstraints (NoRRC),
+    UserTypeCtxt (ExprSigCtxt),
     dataToTagClassKey,
-    hasFieldClassNameKey,
+    forAllBinder,
+    functionType,
+    hasFieldClassKey,
     ipClassKey,
-    knownCharClassNameKey,
-    knownNatClassNameKey,
-    knownSymbolClassNameKey,
+    knownCharClassKey,
+    knownNatClassKey,
+    knownSymbolClassKey,
+    liftedTypeKind,
+    literalText,
+    metaInfoKey,
     typeableClassKey,
-    unsatisfiableClassNameKey,
+    unsatisfiableClassKey,
     withDictClassKey,
  )
-import GHC.Builtin.Types (liftedTypeKind)
 import GHC.Core.Class (Class, classKey, className)
 import GHC.Core.InstEnv (InstEnvs, classInstances, lookupInstEnv, nullUnifiers)
 import GHC.Core.Predicate (
@@ -115,12 +121,11 @@ import GHC.Core.Predicate (
     isEqualityClass,
  )
 import GHC.Core.TyCo.FVs (tyCoVarsOfTypesList)
-import GHC.Core.TyCo.Rep (TyLit (CharTyLit, NumTyLit, StrTyLit), Type (..), ft_af)
+import GHC.Core.TyCo.Rep (Type (..))
 import GHC.Core.TyCon (TyCon, isGenerativeTyCon)
-import GHC.Core.Type (PredType, anyFreeVarsOfType, coreView, mkTyVarTy, mkVisFunTysMany)
+import GHC.Core.Type (PredType, anyFreeVarsOfType, coreView, mkTyVarTy)
 import GHC.Core.Unify (BindFlag (BindMe, DontBindMe), UnifyResultM (SurelyApart), alwaysBindFam, tcUnifyTysFG)
 import GHC.Data.Bag (bagToList, listToBag, mapBag, unitBag)
-import GHC.Data.FastString (unpackFS)
 import qualified GHC.LanguageExtensions as LangExt
 import GHC.Tc.Errors.Hole.FitTypes (TypedHole (..))
 import GHC.Tc.Solver (simplifyTopWanteds)
@@ -141,9 +146,7 @@ import GHC.Tc.Types.Constraint (
  )
 import GHC.Tc.Types.Origin (
     CtOrigin (ExprHoleOrigin),
-    ReportRedundantConstraints (NoRRC),
     SkolemInfoAnon (RuntimeUnkSkol),
-    UserTypeCtxt (ExprSigCtxt),
     mkSkolemInfo,
  )
 import GHC.Tc.Utils.Env (tcGetInstEnvs)
@@ -169,7 +172,6 @@ import GHC.Tc.Utils.TcMType (
  )
 import GHC.Tc.Utils.TcType (
     MetaDetails (Flexi, Indirect),
-    MetaInfo (..),
     TcLevel (..),
     TcTyVar,
     evVarPred,
@@ -184,7 +186,8 @@ import GHC.Tc.Zonk.TcType (zonkTcTypes)
 import GHC.Types.Name (Name)
 import GHC.Types.Name.Occurrence (mkTyVarOcc)
 import GHC.Types.Unique (Uniquable, getKey, getUnique)
-import GHC.Types.Var (FunTyFlag (..), VarBndr (Bndr), isTcTyVar, tyVarKind)
+import GHC.Types.Var (FunTyFlag (..), isTcTyVar, tyVarKind)
+import GHC.Utils.Outputable (showPprUnsafe)
 
 {- | A leaf of a program: its name in the program, its type, and whether it
 can head an application.
@@ -356,28 +359,25 @@ typesKey = reverse . snd . foldl' typeKey (Map.empty, [])
             | otherwise -> (seen, unique variable : 2 : out)
         TyConApp constructor arguments ->
             foldl' typeKey (seen, fromIntegral (length arguments) : unique constructor : 3 : out) arguments
-        FunTy flag multiplicity argument result -> foldl' typeKey (seen, flagKey flag : 4 : out) [multiplicity, argument, result]
+        FunTy{ft_af = flag, ft_mult = multiplicity, ft_arg = argument, ft_res = result} ->
+            foldl' typeKey (seen, flagKey flag : 4 : out) [multiplicity, argument, result]
         AppTy function argument -> foldl' typeKey (seen, 5 : out) [function, argument]
-        ForAllTy (Bndr variable _) body -> foldl' typeKey (seen, unique variable : 6 : out) [tyVarKind variable, body]
-        LitTy literal ->
-            let text = case literal of
-                    NumTyLit number -> 'n' : show number
-                    StrTyLit string -> 's' : unpackFS string
-                    CharTyLit character -> ['c', character]
-             in (seen, reverse (map (fromIntegral . fromEnum) text) <> (fromIntegral (length text) : 7 : out))
+        ForAllTy{}
+            | Just (variable, body) <- forAllBinder typ ->
+                foldl' typeKey (seen, unique variable : 6 : out) [tyVarKind variable, body]
+        LitTy literal -> (seen, textKey (literalText literal) 7 out)
         CastTy inner _ -> typeKey (seen, 8 : out) inner
         CoercionTy _ -> (seen, 9 : out)
+        -- The other types of the Dependent Haskell fork are their text, with
+        -- the uniques of their variables.
+        _ -> (seen, textKey (showPprUnsafe typ) 10 out)
+    textKey text tag out = reverse (map (fromIntegral . fromEnum) text) <> (fromIntegral (length text) : tag : out)
     unique :: (Uniquable a) => a -> Word64
     unique = getKey . getUnique
     level variable = case metaTyVarTcLevel variable of
         TcLevel depth -> fromIntegral depth + 1
         QLInstVar -> 0
-    info variable = case metaTyVarInfo variable of
-        TauTv -> 0
-        TyVarTv -> 1
-        RuntimeUnkTv -> 2
-        CycleBreakerTv -> 3
-        ConcreteTv _ -> 4
+    info = metaInfoKey . metaTyVarInfo
     flagKey flag = case flag of
         FTF_T_T -> 0
         FTF_T_C -> 1
@@ -405,7 +405,7 @@ step environment walker leaf children known = case walkerGoals walker of
             arguments <- replicateM children newOpenFlexiTyVarTy
             (fitted, wanted) <-
                 tryCaptureConstraints $
-                    tcSubTypeSigma (ExprHoleOrigin Nothing) (ExprSigCtxt NoRRC) (leafType leaf) (mkVisFunTysMany arguments goal)
+                    tcSubTypeSigma (ExprHoleOrigin Nothing) (ExprSigCtxt NoRRC) (leafType leaf) (functionType arguments goal)
             if isNothing fitted || checkInsoluble wanted
                 then Nothing <$ count (\c -> c{countFastRejects = countFastRejects c + 1})
                 else do
@@ -478,15 +478,15 @@ decides environment instances cls =
   where
     -- The classes that GHC solves without instances.
     builtIn =
-        [ hasFieldClassNameKey
-        , knownNatClassNameKey
-        , knownSymbolClassNameKey
-        , knownCharClassNameKey
+        [ hasFieldClassKey
+        , knownNatClassKey
+        , knownSymbolClassKey
+        , knownCharClassKey
         , typeableClassKey
         , ipClassKey
         , withDictClassKey
         , dataToTagClassKey
-        , unsatisfiableClassNameKey
+        , unsatisfiableClassKey
         ]
 
 {- | Whether the wanteds of a walker can still be solved. With the last

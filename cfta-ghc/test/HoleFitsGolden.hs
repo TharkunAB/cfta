@@ -1,9 +1,14 @@
+{-# LANGUAGE CPP #-}
+
 {- | The hole-fit plugin end to end: compile a module with typed holes, with
 "Data.CFTA.GHC.HoleFits" as a static plugin, and compare GHC's messages
 with a golden file. The messages have ASCII quotes and no colour, and the
 plugin has a budget of programs and a time budget that it does not reach,
 so that the output does not depend on the machine. With the variable
-@GOLDEN_ACCEPT@ set, the test writes the golden file.
+@GOLDEN_ACCEPT@ set, the test writes the golden file. GHC's own messages and
+the order of the plugin's fits of one size differ between versions of GHC
+and of base, so the Dependent Haskell fork (GHC 10.1) has its own golden
+file.
 -}
 module Main (main) where
 
@@ -31,7 +36,11 @@ import GHC.Utils.Logger (defaultLogActionWithHandles)
 -- | The module with the holes, and the golden file of GHC's messages.
 source, golden :: FilePath
 source = "test/holes/Holes.hs"
+#if MIN_VERSION_ghc(10,1,0)
+golden = "test/holes/Holes.ghc-10.1.golden"
+#else
 golden = "test/holes/Holes.golden"
+#endif
 
 -- | The plugin's options: at most four leaves and five fits for each hole.
 options :: [String]

@@ -53,9 +53,9 @@ import qualified Data.Set as Set
 import Data.Text (Text)
 import qualified Data.Text as Text
 
+import Data.CFTA.GHC.Internal.Compat (tupleDataCon)
 import Data.CFTA.Gen.Synthesis (Program)
 import qualified Data.CFTA.Gen.Synthesis as Synthesis
-import GHC.Builtin.Types (tupleDataCon)
 import GHC.Core (Alt (..), AltCon (..), Bind (..), CoreExpr, Expr (..), Unfolding (..))
 import GHC.Core.DataCon (DataCon, dataConName, dataConRepArity, dataConTag, dataConTyCon, isVanillaDataCon)
 import GHC.Core.Predicate (isCallStackPredTy, isPredTy)
@@ -180,8 +180,9 @@ translate stack scope expression = case expression of
         pure (TCase scrutinee' (lefts translated) (listToMaybe (rights translated)))
     Cast inner _ -> go inner
     Tick _ inner -> go inner
-    Type _ -> Nothing
-    Coercion _ -> Nothing
+    -- Types, coercions, and the erased existentials of the Dependent
+    -- Haskell fork (Pack and Unpack) do not translate.
+    _ -> Nothing
   where
     go = translate stack scope
     callStack = TOpaque (Text.pack "call stack")
