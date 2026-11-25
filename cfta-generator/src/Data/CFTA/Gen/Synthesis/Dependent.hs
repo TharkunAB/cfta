@@ -1568,7 +1568,7 @@ splitsWithin limits depth problem
     | depth <= 0 = []
     | otherwise =
         [ "case " <> scrutinee <> " of { " <> Text.intercalate "; " branches <> " }"
-        | (scrutinee, possible) <- variableSplits <> callSplits
+        | (scrutinee, possible) <- variableSplits <> callSplits <> reflSplits
         , not (null possible)
         , branches <- combinations (map alternatives possible)
         ]
@@ -1583,7 +1583,16 @@ splitsWithin limits depth problem
     callSplits =
         [ (call, mapMaybe (splitBranch problem result typ) constructors)
         | (call, typ) <- inductionCalls problem
+        , isNothing (equalitySides typ)
         , Just constructors <- [datatypeName typ >>= (`Map.lookup` problemDatatypes problem)]
+        ]
+    -- A call of an equality of two constructor terms has the one branch
+    -- Refl, under the unifier of the two sides.
+    reflSplits =
+        [ (call, [(ICon "Refl" [], refined)])
+        | (call, typ) <- inductionCalls problem
+        , Just (left@(ICon _ _), right@(ICon _ _)) <- [equalitySides typ]
+        , Just refined <- [matchOnRefl problem left right (problemGoal problem)]
         ]
     result = until (`Map.notMember` problemScope problem) (<> "'") "r"
     alternatives (value, problem') =
@@ -1600,7 +1609,7 @@ The step case of a decision procedure matches on its recursive call:
       No neq -> No (\Refl -> neq Refl)
 
 So a split can match on a call of the induction hypothesis whose result type
-is a data type and not an equality, as Dec (m :~: n). The call has a variable
+is a data type, as Dec (m :~: n). The call has a variable
 of the scope for each argument, and the arguments are smaller than those of
 the clause (Note [The induction hypothesis]). Each constructor of the result
 type gives a branch with a fresh variable for each field, as a split on a
@@ -1608,23 +1617,34 @@ variable does (Note [Case splits]). A field of an equality type is a
 hypothesis of the branch, so the branch of Yes proves 'Succ m :~: 'Succ n
 from eq. The branch of No proves the negation with a match on Refl (Note
 [Matches on Refl]).
+
+A call whose result is an equality of two constructor terms needs a match
+too: the goal b1 :~: b2 of synthUnique (SApp l1 _) (SApp l2 _) = _ follows
+from synthUnique l1 l2 :: TArr a1 b1 :~: TArr a2 b2 only through the
+injectivity of TArr, which a rewrite does not use. The split has the one
+branch Refl, whose problem has the unifier of the two sides (a1 := a2, b1 :=
+b2), as for a match on Refl in a function:
+
+    case synthUnique l1 l2 of { Refl -> Refl }
+
+An equality with a variable on a side is a rule of the search, and it gives
+no split.
 -}
 
-{- | The calls of the induction hypothesis whose result type is a data type
-and not an equality, with a variable of the scope for each argument: the call
-as text, and its result type. See Note [Matches on a recursive call].
+{- | The calls of the induction hypothesis with a variable of the scope for
+each argument: the call as text, and its result type. See Note [Matches on a
+recursive call].
 -}
 inductionCalls :: Problem -> [(Text, Type)]
 inductionCalls problem = case problemInduction problem of
-    Just (Induction component clause)
-        | isNothing (equalitySides (componentResult component)) ->
-            [ ( Text.unwords (componentName component : names)
-              , normalType equations (substituteType substitution (componentResult component))
-              )
-            | let binders = Set.fromList ([name | Foreach name _ <- componentParameters component] <> componentTypeVariables component)
-            , (names, substitution) <- choose binders emptySubstitution (componentParameters component)
-            , decreases (map (Just . IVar) names) clause
-            ]
+    Just (Induction component clause) ->
+        [ ( Text.unwords (componentName component : names)
+          , normalType equations (substituteType substitution (componentResult component))
+          )
+        | let binders = Set.fromList ([name | Foreach name _ <- componentParameters component] <> componentTypeVariables component)
+        , (names, substitution) <- choose binders emptySubstitution (componentParameters component)
+        , decreases (map (Just . IVar) names) clause
+        ]
     _ -> []
   where
     equations = problemEquations problem
