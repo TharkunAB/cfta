@@ -61,7 +61,7 @@ import qualified Data.CFTA.Gen.Synthesis.Dependent as Dependent
 import GHC.Core.Coercion.Axiom (CoAxBranch (..), closedTyFamCoAxiom_maybe, coAxiomBranches, fromBranches)
 import GHC.Core.ConLike (ConLike (RealDataCon))
 import GHC.Core.DataCon (dataConTyCon)
-import GHC.Core.Predicate (EqRel (NomEq), Pred (EqPred), classifyPredType)
+import GHC.Core.Predicate (EqRel (NomEq), Pred (ClassPred, EqPred), classifyPredType)
 import GHC.Core.TyCo.Compare (eqType)
 import GHC.Core.TyCo.Rep (Type (..))
 import GHC.Core.TyCon (
@@ -641,7 +641,12 @@ local variables, until nothing changes. The plugin unifies the givens (a
 constructor is injective, and a call is opaque), so that two matches give
 their fields one name: with m ~ 'Succ a and m ~ 'Succ b, a and b are one
 variable. Between two variables, the variable that is not local gets the
-local one.
+local one. A call has one value: with lookupEnv e x ~ 'MkClos m d and
+lookupEnv e x1 ~ 'MkClos m1 d1, where x and x1 are one variable, m and m1
+are one variable, and d and d1 too (evalDeterm in PLFH's
+BigStepFunctional). A given from the context of a constructor, as
+(lookupEnv e x ~ 'MkClos m d) => ... of Var, is a constraint of the class
+(~), and the plugin reads it as an equality too.
 -}
 
 {- | A type with the givens of a hole substituted. See Note [Givens of a
@@ -653,13 +658,32 @@ substituteGivens named locals givens = Dependent.substituteType (Dependent.Subst
     equations =
         [ (left', right')
         | predicate <- givens
-        , EqPred NomEq left right <- [classifyPredType predicate]
+        , (left, right) <- nominal predicate
         , Just left' <- [indexOf named left]
         , Just right' <- [indexOf named right]
         ]
+    -- A primitive equality, or the class (~) or (~~) of a constructor's
+    -- context, as lookupEnv e x ~ 'MkClos m d of Var. Coercible is not one.
+    nominal predicate = case classifyPredType predicate of
+        EqPred NomEq left right -> [(left, right)]
+        ClassPred equality arguments
+            | getOccString equality `elem` ["~", "~~"]
+            , right : left : _ <- reverse arguments ->
+                [(left, right)]
+        _ -> []
     -- First-order unification of the givens, with injective constructors
     -- and opaque calls.
-    solved = foldl unify Map.empty equations
+    solved = close (foldl unify Map.empty equations)
+    -- One call has one value: unify the other sides of two givens whose
+    -- calls are equal under the unifier, until nothing changes.
+    close substitution =
+        let valued =
+                [ (apply substitution call, other)
+                | (left, right) <- equations
+                , (call@(ICall _ _), other) <- [(left, right), (right, left)]
+                ]
+            substitution' = foldl unify substitution [(other, other') | (call, other) <- valued, (call', other') <- valued, call == call']
+         in if substitution' == substitution then substitution else close substitution'
     unify substitution (left, right) = case (resolve substitution left, resolve substitution right) of
         (left', right') | left' == right' -> substitution
         (IVar a, IVar b)
