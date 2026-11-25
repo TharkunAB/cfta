@@ -542,7 +542,7 @@ holeProblem context = do
             , Just name /= enclosing
             , name `notElem` map fst locals
             , Just component <- [componentOf name typ]
-            , not (combinator (componentResult component))
+            , not (combinator component)
             ]
         -- The type constructors in the goal, of the local variables' types
         -- with index arguments, the data types with no constructors, and in
@@ -621,10 +621,12 @@ holeProblem context = do
     parameterType parameter = case parameter of
         Foreach _ typ -> typ
         Argument typ -> typ
-    -- An equality of two variables, as of Refl, sym, and trans: the search
-    -- has these steps itself.
-    combinator result = case result of
-        Dependent.TCon ":~:" [Dependent.TIndex (IVar _), Dependent.TIndex (IVar _)] -> True
+    -- An equality of two variables from equalities only, as Refl, sym, and
+    -- trans: the search has these steps itself. A lemma from evidence, as
+    -- bumpDeterm :: BumpFin c x y1 -> BumpFin c x y2 -> y1 :~: y2, is not one.
+    combinator component = case componentResult component of
+        Dependent.TCon ":~:" [Dependent.TIndex (IVar _), Dependent.TIndex (IVar _)] ->
+            all isEquality [typ | Argument typ <- componentParameters component]
         _ -> False
 
 {- Note [Givens of a hole]
