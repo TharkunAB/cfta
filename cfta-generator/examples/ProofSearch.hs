@@ -124,6 +124,10 @@ schemes =
         , ("reverseOnto", Scheme ["a"] [list, list] list)
         ]
 
+-- | The constructors of the data types.
+datatypes :: Map.Map Name [Name]
+datatypes = Map.fromList [("Nat", ["Zero", "Succ"]), ("[]", ["[]", ":"])]
+
 -- | Variables of type Nat.
 nats :: [Name] -> [(Name, Type)]
 nats names = [(name, nat) | name <- names]
@@ -168,24 +172,26 @@ plusCongLeft =
         [Argument (var "m" =~ var "k")]
         (plus (var "m") (var "n") =~ plus (var "k") (var "n"))
 
--- | Whether a candidate must come first, or among the first three.
-data Expect = First Text | Among Text | Nothing'
+{- | Whether a candidate must come first or among the first three, whether a
+goal has no candidate, and whether a split must come first.
+-}
+data Expect = First Text | Among Text | Nothing' | FirstSplit Text
 
 -- | A hole: its name, its problem, and a fit that the search must find.
 data Hole = Hole Text Problem Expect
 
 -- | A hole in a clause of a definition, with the clause's dependent arguments.
-inClause :: Component -> [Index] -> [(Name, Type)] -> [Component] -> Text -> Hole
-inClause definition arguments scope lemmas expected =
-    Hole (renderClause definition arguments) problem (First expected)
+inClause :: Component -> [Index] -> [(Name, Type)] -> [Component] -> Expect -> Hole
+inClause definition arguments scope lemmas =
+    Hole (renderClause definition arguments) problem
   where
     parameters = [name | Foreach name _ <- componentParameters definition]
     goal = substituteType (Substitution (Map.fromList (zip parameters arguments)) Map.empty) (componentResult definition)
-    problem = Problem equations schemes (Map.fromList scope) lemmas [] (Just (Induction definition arguments)) goal
+    problem = Problem equations schemes datatypes (Map.fromList scope) lemmas [] (Just (Induction definition arguments)) goal
 
 -- | A hole outside an induction, with hypotheses in scope.
 outside :: Text -> [(Name, Type)] -> [Component] -> [(Name, Type)] -> Type -> Expect -> Hole
-outside name scope lemmas hypotheses goal = Hole name (Problem equations schemes (Map.fromList scope) lemmas hypotheses Nothing goal)
+outside name scope lemmas hypotheses goal = Hole name (Problem equations schemes datatypes (Map.fromList scope) lemmas hypotheses Nothing goal)
 
 renderClause :: Component -> [Index] -> Text
 renderClause definition arguments = Text.unwords (componentName definition : map render arguments) <> " = _"
@@ -205,33 +211,33 @@ holes =
         (size (zipList (var "xs") (var "ys")) =~ minSize (size (var "xs")) (size (var "ys")))
         (First "lengthZip xs ys")
     , outside "plusZeroAt k = _" (nats ["k"]) [plusZero, plusSucc] [] (plus (var "k") zero =~ var "k") (First "plusZero k")
-    , inClause plusZero [zero] [] [] "Refl"
-    , inClause plusZero [suc (var "m")] (nats ["m"]) [] "case plusZero m of Refl -> Refl"
-    , inClause plusComm [var "m", zero] (nats ["m"]) [plusZero, plusSucc] "plusZero m"
+    , inClause plusZero [zero] [] [] (First "Refl")
+    , inClause plusZero [suc (var "m")] (nats ["m"]) [] (First "case plusZero m of Refl -> Refl")
+    , inClause plusComm [var "m", zero] (nats ["m"]) [plusZero, plusSucc] (First "plusZero m")
     , inClause
         plusComm
         [var "m", suc (var "k")]
         (nats ["m", "k"])
         [plusZero, plusSucc]
-        "case plusSucc m k of Refl -> case plusComm m k of Refl -> Refl"
+        (First "case plusSucc m k of Refl -> case plusComm m k of Refl -> Refl")
     , inClause
         lengthAppend
         [cons (var "x") (var "xs"), var "ys"]
         [("x", TVar "a"), ("xs", list), ("ys", list)]
         [plusZero, plusSucc]
-        "case lengthAppend xs ys of Refl -> Refl"
+        (First "case lengthAppend xs ys of Refl -> Refl")
     , inClause
         plusAssoc
         [suc (var "m"), var "n", var "p"]
         (nats ["m", "n", "p"])
         [plusZero, plusSucc, plusComm]
-        "case plusAssoc m n p of Refl -> Refl"
+        (First "case plusAssoc m n p of Refl -> Refl")
     , inClause
         lengthReverseOnto
         [cons (var "x") (var "xs"), var "acc"]
         [("x", TVar "a"), ("xs", list), ("acc", list)]
         [plusZero, plusSucc]
-        "case lengthReverseOnto xs (x : acc) of Refl -> case plusSucc (size xs) (size acc) of Refl -> Refl"
+        (First "case lengthReverseOnto xs (x : acc) of Refl -> case plusSucc (size xs) (size acc) of Refl -> Refl")
     , outside
         "plusRearrange m n p q = _"
         (nats ["m", "n", "p", "q"])
@@ -253,6 +259,40 @@ holes =
         []
         (plus (plus (var "m") zero) (var "n") =~ plus (var "m") (var "n"))
         (Among "plusCongLeft (plusZero m)")
+    , inClause
+        plusZero
+        [var "m"]
+        (nats ["m"])
+        []
+        (FirstSplit "case m of { Zero -> Refl; Succ m' -> (case plusZero m' of Refl -> Refl) }")
+    , inClause
+        plusComm
+        [var "m", var "n"]
+        (nats ["m", "n"])
+        [plusZero, plusSucc]
+        ( FirstSplit
+            "case m of { Zero -> (case plusZero n of Refl -> Refl); Succ m' -> (case plusComm m' n of Refl -> case plusSucc n m' of Refl -> Refl) }"
+        )
+    , inClause
+        lengthAppend
+        [var "xs", var "ys"]
+        [("xs", list), ("ys", list)]
+        [plusZero, plusSucc]
+        (FirstSplit "case xs of { [] -> Refl; x : xs' -> (case lengthAppend xs' ys of Refl -> Refl) }")
+    , inClause
+        plusAssoc
+        [var "m", var "n", var "p"]
+        (nats ["m", "n", "p"])
+        [plusZero, plusSucc]
+        (FirstSplit "case m of { Zero -> Refl; Succ m' -> (case plusAssoc m' n p of Refl -> Refl) }")
+    , inClause
+        lengthReverseOnto
+        [var "xs", var "acc"]
+        [("xs", list), ("acc", list)]
+        [plusZero, plusSucc]
+        ( FirstSplit
+            "case xs of { [] -> Refl; x : xs' -> (case lengthReverseOnto xs' (x : acc) of Refl -> case plusSucc (size xs') (size acc) of Refl -> Refl) }"
+        )
     ]
 
 -- | A goal without a proof from the lemmas: the search must end without a candidate.
@@ -408,11 +448,14 @@ main = do
             found = search defaultLimits problem
             unsound = [renderDerivation d | d <- take 30 (searchDerivations found), not (proves problem d goal)]
             texts = take 3 (candidates defaultLimits problem)
+            splitTexts = case expect of
+                FirstSplit _ -> take 2 (splits defaultLimits problem)
+                _ -> []
         _ <- evaluate (length unsound + sum (map Text.length texts))
         end <- getMonotonicTime
         Text.putStrLn name
-        forM_ texts $ \text -> Text.putStrLn ("    " <> text)
-        when (null texts) $ Text.putStrLn "    no candidate"
+        forM_ (texts <> splitTexts) $ \text -> Text.putStrLn ("    " <> text)
+        when (null texts && null splitTexts) $ Text.putStrLn "    no candidate"
         Text.putStrLn
             $ Text.pack
             $ "    -- "
@@ -427,3 +470,4 @@ main = do
                 First expected -> [name <> ": the first candidate is not " <> expected | take 1 texts /= [expected]]
                 Among expected -> [name <> ": no candidate " <> expected | expected `notElem` texts]
                 Nothing' -> [name <> ": a candidate for a goal without a proof" | not (null texts)]
+                FirstSplit expected -> [name <> ": the first split is not " <> expected | take 1 splitTexts /= [expected]]
