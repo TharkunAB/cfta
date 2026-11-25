@@ -472,9 +472,11 @@ which passes a variable of a case on its parameter. In `PiTANoRefl.hs`, `Refl` i
 case chain of the step case of PLFH's `foldrPlusSeed`, and the plugin gives
 its term form.
 
-An evaluation punches a hole into each clause of the proofs of PLFH, at a
-copy of the book pinned on 2026-11-25: 248 clauses, in 9 chapters of Part 1,
-6 of Part 2, and 2 of Part 3. On `85e78c2779` (Wave 12), GHC reports every
+An evaluation punches a hole into each clause of each definition of PLFH
+whose signature mentions `:~:`, at a copy of the book pinned on 2026-11-25:
+248 clauses, in 9 chapters of Part 1, 6 of Part 2, and 2 of Part 3. Proofs
+whose result is evidence (`LE`, typing derivations) and programs of indexed
+types (`Vec`, `Fin`) are not in it. On `85e78c2779` (Wave 12), GHC reports every
 hole. With the plugin at `d8567764d`, 227 holes get a fit that GHC accepts,
 and 174 of these fits are the book's own proof:
 
