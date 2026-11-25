@@ -189,7 +189,7 @@ inClause definition arguments scope lemmas =
   where
     parameters = [name | Foreach name _ <- componentParameters definition]
     goal = substituteType (Substitution (Map.fromList (zip parameters arguments)) Map.empty) (componentResult definition)
-    problem = Problem equations schemes datatypes (Map.fromList scope) lemmas [] (Just (Induction definition arguments)) goal
+    problem = Problem equations schemes datatypes (Map.fromList scope) lemmas [] (Just (Induction definition arguments [])) goal
 
 -- | A hole outside an induction, with hypotheses in scope.
 outside :: Text -> [(Name, Type)] -> [Component] -> [(Name, Type)] -> Type -> Expect -> Hole
@@ -413,7 +413,7 @@ plfhClause name arguments scope expect =
             (Map.fromList (nats scope))
             (before name)
             []
-            (Just (Induction definition arguments))
+            (Just (Induction definition arguments []))
             goal
 
 plfhHoles :: [Hole]
@@ -537,7 +537,16 @@ indexedHole :: Text -> [(Name, Type)] -> Maybe (Component, [Index]) -> Type -> E
 indexedHole name scope induction goal =
     Hole
         name
-        (Problem equations schemes datatypes (Map.fromList scope) indexedComponents [] (uncurry Induction <$> induction) goal)
+        ( Problem
+            equations
+            schemes
+            datatypes
+            (Map.fromList scope)
+            indexedComponents
+            []
+            ((\(definition, arguments) -> Induction definition arguments []) <$> induction)
+            goal
+        )
 
 -- | A hole in a clause of a definition: the goal is its result under the clause's arguments.
 indexedClause :: Component -> [Index] -> [(Name, Type)] -> Expect -> Hole
@@ -676,7 +685,7 @@ evidenceHole =
             (Map.fromList [("pr", envLookup (var "e") (var "x") (var "c"))])
             envComponents
             []
-            (Just (Induction lookupEvidence [var "pr"]))
+            (Just (Induction lookupEvidence [var "pr"] []))
             (lookupEnv (var "e") (var "x") =~ var "c")
         )
         (FirstSplit "case pr of { ELZ -> Refl; ELS pr' -> lookupEvidence pr' }")
@@ -805,7 +814,15 @@ listClause name arguments scope =
     goal = substituteType (Substitution (Map.fromList bindings) Map.empty) (componentResult definition)
     earlier = takeWhile ((/= name) . componentName) listLemmas
     problem =
-        Problem listEquations listSchemes datatypes (Map.fromList scope) earlier [] (Just (Induction definition arguments)) goal
+        Problem
+            listEquations
+            listSchemes
+            datatypes
+            (Map.fromList scope)
+            earlier
+            []
+            (Just (Induction definition arguments []))
+            goal
 
 listScope :: [Name] -> [(Name, Type)]
 listScope names = [(name, if name `elem` ["x", "y"] then TVar "a" else list) | name <- names]
@@ -903,7 +920,15 @@ wideHoles =
         bindings = [(parameter, argument) | (Foreach parameter _, argument) <- zip (componentParameters definition) arguments]
         goal = substituteType (Substitution (Map.fromList bindings) Map.empty) (componentResult definition)
         problem =
-            Problem listEquations listSchemes datatypes (Map.fromList scope) library [] (Just (Induction definition arguments)) goal
+            Problem
+                listEquations
+                listSchemes
+                datatypes
+                (Map.fromList scope)
+                library
+                []
+                (Just (Induction definition arguments []))
+                goal
 
 -- | A goal without a proof from the lemmas: the search must end without a candidate.
 unprovable :: Hole
@@ -1005,7 +1030,12 @@ proof parameters of a lemma, the induction hypothesis, or a hypothesis.
 lookupRule :: Problem -> Name -> Maybe ([Parameter], [Name], (Index, Index))
 lookupRule problem name =
     case [ c
-         | c <- problemComponents problem <> maybe [] (pure . inductionComponent) (problemInduction problem)
+         | c <-
+            problemComponents problem
+                <> maybe
+                    []
+                    (\induction -> inductionComponent induction : map mutualComponent (inductionMutual induction))
+                    (problemInduction problem)
          , componentName c == name
          ] of
         c : _ -> do
@@ -1131,7 +1161,7 @@ decisionHoles =
         (First "\\Refl -> neq Refl")
     , Hole
         "decEqNat (Succ m) (Succ n) = _"
-        (decisionProblem [] (Just (Induction decEqNat [suc (var "m"), suc (var "n")])) (dec (suc (var "m") =~ suc (var "n"))))
+        (decisionProblem [] (Just (Induction decEqNat [suc (var "m"), suc (var "n")] [])) (dec (suc (var "m") =~ suc (var "n"))))
         (FirstSplit "case decEqNat m n of { Yes r1 -> Yes (case r1 of Refl -> Refl); No r1 -> No (\\Refl -> r1 Refl) }")
     ]
   where

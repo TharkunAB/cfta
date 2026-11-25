@@ -34,6 +34,7 @@ import Control.Monad (forM_, guard, unless, when)
 import Control.Monad.IO.Class (liftIO)
 import Data.Char (isDigit)
 import Data.Containers.ListUtils (nubOrd)
+import Data.Data (Data, Typeable, cast, gmapQ)
 import Data.Function (on)
 import Data.List (isPrefixOf, nubBy)
 import qualified Data.Map.Strict as Map
@@ -83,8 +84,22 @@ import GHC.Data.Bag (bagToList, listToBag, mapBag, unitBag)
 import GHC.Data.OrdList (fromOL)
 import GHC.Driver.Env (runHsc)
 import GHC.Driver.Main (hscParseExpr)
-import GHC.Hs (GhcRn, HsConDetails (InfixCon, PrefixCon), HsMatchContext (FunRhs, mc_fun), LPat, Match (..), Pat (..))
-import GHC.Plugins (CommandLineOption, Plugin (..), defaultPlugin, purePlugin)
+import GHC.Hs (
+    GhcRn,
+    HsBindLR (FunBind, fun_id, fun_matches),
+    HsConDetails (InfixCon, PrefixCon),
+    HsExpr (HsApp, HsAppType, HsCase, HsPar, HsVar),
+    HsGroup (hs_valds),
+    HsMatchContext (FunRhs, mc_fun),
+    HsValBinds,
+    LHsExpr,
+    LPat,
+    Match (..),
+    MatchGroup (mg_alts),
+    Pat (..),
+ )
+import GHC.Parser.Annotation (locA)
+import GHC.Plugins (CommandLineOption, Plugin (..), defaultPlugin, keepRenamedSource, purePlugin)
 import GHC.Rename.Expr (rnLExpr)
 import GHC.Tc.Errors.Hole.FitTypes (
     HoleFit (RawHoleFit, TcHoleFit),
@@ -97,7 +112,7 @@ import GHC.Tc.Errors.Types (TcRnMessage)
 import GHC.Tc.Gen.Expr (tcCheckMonoExpr)
 import GHC.Tc.Solver (simplifyTopWanteds)
 import GHC.Tc.Solver.Monad (runTcS)
-import GHC.Tc.Types (TcGblEnv (tcg_dus), TcTyThing (AGlobal, ATcId, tct_id))
+import GHC.Tc.Types (TcGblEnv (tcg_dus, tcg_rn_decls), TcTyThing (AGlobal, ATcId, tct_id))
 import GHC.Tc.Types.BasicTypes (TcBinder (TcIdBndr))
 import GHC.Tc.Types.Constraint (
     Hole (..),
@@ -142,10 +157,11 @@ import GHC.Types.Error (
  )
 import GHC.Types.Id (Id, idName, idType, setIdName)
 import GHC.Types.Name (Name, NamedThing, getOccName, getOccString, tidyNameOcc)
-import GHC.Types.Name.Reader (extendLocalRdrEnvList, greName, minusLocalRdrEnvList)
+import GHC.Types.Name.Reader (extendLocalRdrEnvList, greName, minusLocalRdrEnvList, unLocWithUserRdr)
 import GHC.Types.Name.Set (
     DefUses,
     NameSet,
+    elemNameSet,
     intersectsNameSet,
     isEmptyNameSet,
     minusNameSet,
@@ -154,7 +170,7 @@ import GHC.Types.Name.Set (
     unionNameSets,
     unitNameSet,
  )
-import GHC.Types.SrcLoc (unLoc)
+import GHC.Types.SrcLoc (RealSrcSpan, getLoc, srcSpanToRealSrcSpan, unLoc)
 import GHC.Types.TyThing (TyThing (AConLike, AnId))
 import GHC.Types.Unique (Uniquable, getKey, getUnique)
 import GHC.Types.Unique.Set (nonDetEltsUniqSet)
@@ -181,6 +197,9 @@ plugin :: Plugin
 plugin =
     defaultPlugin
         { holeFitPlugin = fmap holeFits . readOptions
+        , -- The source of the module's definitions, for the calls of a cycle:
+          -- see Note [Mutual recursion] in Data.CFTA.Gen.Synthesis.Dependent.
+          renamedResultAction = keepRenamedSource
         , pluginRecompile = purePlugin
         }
 
@@ -259,10 +278,23 @@ proofs options candidates hole = case th_hole hole of
         let function = listToMaybe [unLoc name | MatchInCtxt match <- ctl_ctxt environment, FunRhs{mc_fun = name} <- [m_ctxt match]]
             -- The definitions that use the definition of the hole, without it:
             -- the induction hypothesis needs its type.
-            circular = Set.fromList [nameOf user | Just name <- [function], user <- nameSetElemsStable (users groups name), user /= name]
-        globals <- filter ((`Set.notMember` circular) . fst) . catMaybes <$> traverse lookupCandidate candidates
-        -- See Note [Writing a proof as a term] in Data.CFTA.Gen.Synthesis.Dependent.
-        let limits = defaultLimits{Dependent.limitVisibleCong = any (visibleFirst . snd) [candidate | candidate@("cong", _) <- globals]}
+            cycle = maybe mempty (users groups) function
+            circular = Set.fromList [nameOf user | Just name <- [function], user <- nameSetElemsStable cycle, user /= name]
+        typed <- catMaybes <$> traverse lookupCandidate candidates
+        renamed <- tcg_rn_decls <$> getGblEnv
+        let globals = filter ((`Set.notMember` circular) . fst) typed
+            -- See Note [Writing a proof as a term] in Data.CFTA.Gen.Synthesis.Dependent.
+            limits = defaultLimits{Dependent.limitVisibleCong = any (visibleFirst . snd) [candidate | candidate@("cong", _) <- typed]}
+            -- The definitions of the cycle whose calls are known. See Note
+            -- [Mutual recursion] in Data.CFTA.Gen.Synthesis.Dependent.
+            mutual =
+                [ (nameOf user, sites)
+                | Just name <- [function]
+                , Just group <- [renamed]
+                , user <- nameSetElemsStable cycle
+                , user /= name
+                , Just sites <- [mutualCalls (hs_valds group) cycle name user]
+                ]
         let names =
                 distinctNames (identifiers <> concatMap (variablesOf . snd) locals <> variablesOf goal <> concatMap variablesOf givens)
             context =
@@ -274,6 +306,7 @@ proofs options candidates hole = case th_hole hole of
                     , contextNames = names
                     , contextGivens = givens
                     , contextTopLevel = topLevel
+                    , contextMutual = [(name, typ, sites) | (name, typ) <- typed, Just sites <- [lookup name mutual]]
                     }
             problem = holeProblem context
         when (optionDebug options) . liftIO . hPutStrLn stderr $ case problem of
@@ -344,6 +377,111 @@ users groups name = go (unitNameSet name)
         found' =
             unionNameSets
                 (found : [defs | (Just defs, uses) <- fromOL groups, intersectsNameSet (defs `unionNameSet` uses) found])
+
+{- | The calls of the hole's definition in the body of another definition of
+its cycle, for a Dependent.Mutual: for each argument of each call, the
+position of the definition's parameter that the argument is, and whether it
+is a field of that parameter (through a constructor pattern or a case on
+it). Nothing when the body names another definition of the cycle, names the
+hole's definition other than at the head of a call, or calls the definition
+itself with an argument that is not its parameter, or a field of it, at a
+position that a call of the hole's definition takes. See Note [Mutual
+recursion] in Data.CFTA.Gen.Synthesis.Dependent.
+-}
+mutualCalls :: HsValBinds GhcRn -> NameSet -> Name -> Name -> Maybe [[Maybe (Int, Bool)]]
+mutualCalls binds cycle hole definition = do
+    matches <-
+        listToMaybe
+            [ unLoc (mg_alts (fun_matches bind))
+            | bind@FunBind{} <- universe binds :: [HsBindLR GhcRn GhcRn]
+            , unLoc (fun_id bind) == definition
+            ]
+    calls <- concat <$> traverse (matchCalls . unLoc) matches
+    guard (not (null calls))
+    pure calls
+  where
+    matchCalls :: Match GhcRn (LHsExpr GhcRn) -> Maybe [[Maybe (Int, Bool)]]
+    matchCalls match = do
+        let parameters = zip [0 ..] (unLoc (m_pats match))
+            body = m_grhss match
+            sizes =
+                grow
+                    ( Map.fromList
+                        ( [(name, (position, False)) | (position, parameter) <- parameters, Just name <- [variableOf parameter]]
+                            <> [ (name, (position, True))
+                               | (position, parameter) <- parameters
+                               , Nothing <- [variableOf parameter]
+                               , name <- patternVariables parameter
+                               ]
+                        )
+                    )
+            -- A variable of an alternative of a case on a parameter, or on a
+            -- field of it, is a field of the parameter.
+            grow known =
+                let known' =
+                        Map.union
+                            known
+                            ( Map.fromList
+                                [ (name, (position, True))
+                                | HsCase _ scrutinee group <- universe body :: [HsExpr GhcRn]
+                                , Just (position, _) <- [size known scrutinee]
+                                , alternative <- unLoc (mg_alts group)
+                                , pattern <- unLoc (m_pats (unLoc alternative))
+                                , name <- patternVariables pattern
+                                ]
+                            )
+                 in if Map.size known' == Map.size known then known else grow known'
+            -- The calls of the cycle with all their arguments, by the place
+            -- of their head.
+            spines =
+                Map.fromListWith
+                    (\new old -> if length (snd new) > length (snd old) then new else old)
+                    [ (place, (name, arguments))
+                    | expression <- universe body
+                    , Just (name, Just place, arguments) <- [spine expression []]
+                    , name `elemNameSet` cycle
+                    ]
+            occurrences = [() | HsVar _ occurrence <- universe body :: [HsExpr GhcRn], unLocWithUserRdr occurrence `elemNameSet` cycle]
+            calls = Map.elems spines
+            holeCalls = [map (size sizes) arguments | (name, arguments) <- calls, name == hole]
+            positions = nubOrd [position | call <- holeCalls, Just (position, _) <- call]
+        guard (length occurrences == length calls)
+        guard (all ((`elem` [hole, definition]) . fst) calls)
+        guard
+            ( and
+                [ fmap fst (size sizes =<< listToMaybe (drop position arguments)) == Just position
+                | (name, arguments) <- calls
+                , name == definition
+                , position <- positions
+                ]
+            )
+        pure holeCalls
+    -- The head of an application, its place, and its arguments. A head
+    -- without a place in the source is not a call that the analysis knows.
+    spine :: HsExpr GhcRn -> [LHsExpr GhcRn] -> Maybe (Name, Maybe RealSrcSpan, [LHsExpr GhcRn])
+    spine expression arguments = case expression of
+        HsVar _ occurrence -> Just (unLocWithUserRdr occurrence, srcSpanToRealSrcSpan (locA (getLoc occurrence)), arguments)
+        HsApp _ function argument -> spine (unLoc function) (argument : arguments)
+        HsAppType _ function _ -> spine (unLoc function) arguments
+        HsPar _ inner -> spine (unLoc inner) arguments
+        _ -> Nothing
+    size :: Map.Map Name (Int, Bool) -> LHsExpr GhcRn -> Maybe (Int, Bool)
+    size known argument = case unLoc argument of
+        HsVar _ occurrence -> Map.lookup (unLocWithUserRdr occurrence) known
+        HsPar _ inner -> size known inner
+        _ -> Nothing
+    variableOf :: LPat GhcRn -> Maybe Name
+    variableOf pattern = case unLoc pattern of
+        VarPat _ variable -> Just (unLoc variable)
+        ParPat _ inner -> variableOf inner
+        _ -> Nothing
+
+-- | The values of a type in a syntax tree, in pre-order.
+universe :: forall a b. (Data a, Typeable b) => a -> [b]
+universe = go
+  where
+    go :: forall d. (Data d) => d -> [b]
+    go value = maybe id (:) (cast value) (concat (gmapQ go value))
 
 -- | The first texts that a check accepts: at most the given number.
 firstAccepted :: Int -> (Text -> TcM Bool) -> [Text] -> TcM [Text]
@@ -454,8 +592,10 @@ innermost first), the candidates of GHC's hole fits, the clause of the
 definition that holds the hole (the definition's name and the patterns of
 its arguments), the source names of the variables by their uniques (see
 Note [Tidied holes]), the givens of the hole's implications (see Note
-[Givens of a hole]), and the names of the module's top-level definitions
-among the local variables.
+[Givens of a hole]), the names of the module's top-level definitions
+among the local variables, and the definitions that call the hole's
+definition, with their types and their calls of it (see Note [Mutual
+recursion] in Data.CFTA.Gen.Synthesis.Dependent).
 -}
 data Context = Context
     { contextGoal :: Type
@@ -465,6 +605,7 @@ data Context = Context
     , contextNames :: Map.Map Word64 Text
     , contextGivens :: [Type]
     , contextTopLevel :: [Text]
+    , contextMutual :: [(Text, Type, [[Maybe (Int, Bool)]])]
     }
 
 {- Note [Tidied holes]
@@ -621,7 +762,16 @@ holeProblem context = do
             component <- componentOf name typ
             arguments <- traverse patternIndex patterns
             guard (length arguments == length (componentParameters component))
-            pure (Induction (generalised component) arguments)
+            pure
+                ( Induction
+                    (generalised component)
+                    arguments
+                    [ Dependent.Mutual (generalised mutual) sites
+                    | (name', typ', sites) <- contextMutual context
+                    , Just mutual <- [componentOf name' typ']
+                    , all ((== length arguments) . length) sites
+                    ]
+                )
         sources =
             contextGoal context
                 : map snd (contextLocals context)

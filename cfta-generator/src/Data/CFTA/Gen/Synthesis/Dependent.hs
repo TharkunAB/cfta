@@ -45,6 +45,7 @@ module Data.CFTA.Gen.Synthesis.Dependent (
     Scheme (..),
     Problem (..),
     Induction (..),
+    Mutual (..),
     Limits (..),
     defaultLimits,
     Direction (..),
@@ -62,7 +63,7 @@ module Data.CFTA.Gen.Synthesis.Dependent (
     renderIndex,
 ) where
 
-import Control.Monad (foldM, zipWithM)
+import Control.Monad (foldM, join, zipWithM)
 import Data.Containers.ListUtils (nubOrd)
 import Data.List (partition, sortOn)
 import Data.Map.Strict (Map)
@@ -461,6 +462,20 @@ hypothesis].
 data Induction = Induction
     { inductionComponent :: !Component
     , inductionArguments :: ![Index]
+    , inductionMutual :: ![Mutual]
+    -- ^ The definitions that call the definition of the hole.
+    }
+    deriving (Show)
+
+{- | A definition that calls the definition of the hole, as toFromDoubleOne
+calls toFromOne: a call of it is a recursive call through its body. Each
+call in its body has, for each parameter of the hole's definition, the
+position of the definition's parameter that the argument is, and whether
+the argument is a field of that parameter. See Note [Mutual recursion].
+-}
+data Mutual = Mutual
+    { mutualComponent :: !Component
+    , mutualCalls :: ![[Maybe (Int, Bool)]]
     }
     deriving (Show)
 
@@ -641,16 +656,30 @@ problemRules problem =
     concatMap lemmaRules (usableComponents problem)
         <> mapMaybe hypothesisRule (problemHypotheses problem)
         <> maybe [] inductionRules (problemInduction problem)
+        <> [ rule
+           | Just (Induction _ clause mutuals) <- [problemInduction problem]
+           , Mutual component calls <- mutuals
+           , rule <- lemmaRulesWith InductionHypothesis (\values -> smallerThrough calls values clause) component
+           ]
   where
     equations = problemEquations problem
     -- An ordinary argument of a lemma is a child proof when it is an
     -- equality, and else a variable of the scope. See Note [Bindings from
     -- fixed arguments].
-    lemmaRules component =
+    lemmaRules = lemmaRulesWith Lemma (const True)
+    -- A rule of a lemma or of a mutual call, with a condition on the values
+    -- of its slots.
+    lemmaRulesWith source allowed component =
         [ instantiateFixed
             fixed
-            rule{ruleShape = slots, ruleProofs = [typ | (Argument typ, Ordinary) <- zip (componentParameters component) slots]}
-        | Just rule <- [componentRule Lemma (const True) component]
+            rule
+                { ruleShape = slots
+                , ruleProofs = [typ | (Argument typ, Ordinary) <- zip (componentParameters component) slots]
+                , ruleAllowed = \substitution ->
+                    allowed
+                        (map (slotValue substitution{substitutionIndices = substitutionIndices fixed <> substitutionIndices substitution}) slots)
+                }
+        | Just rule <- [componentRule source (const True) component]
         , slots <- traverse lemmaSlot (componentParameters component)
         , Just fixed <- [fixedBindings component rule slots]
         ]
@@ -685,7 +714,7 @@ problemRules problem =
     -- An ordinary argument of the induction hypothesis is a child proof, or
     -- a variable of the scope that is the clause's argument or inside it.
     -- See Note [The induction hypothesis].
-    inductionRules (Induction component clause) =
+    inductionRules (Induction component clause _) =
         [ instantiateFixed
             fixed
             rule
@@ -789,11 +818,59 @@ parameterName parameter = case parameter of
 arguments. An unknown argument (Nothing) is neither smaller nor equal.
 -}
 decreases :: [Maybe Index] -> [Index] -> Bool
-decreases arguments clause = case (arguments, clause) of
-    (Just argument : arguments', old : clause')
+decreases arguments = decreasesThrough (map (fmap (\argument -> (argument, False))) arguments)
+
+{- | Whether the arguments are lexicographically smaller than the clause's
+arguments, where an argument can be a field of its index term: a field of
+the clause's argument, or of a term inside it, is smaller. See Note [Mutual
+recursion].
+-}
+decreasesThrough :: [Maybe (Index, Bool)] -> [Index] -> Bool
+decreasesThrough arguments clause = case (arguments, clause) of
+    (Just (argument, field) : arguments', old : clause')
         | argument `strictSubtermOf` old -> True
-        | argument == old -> decreases arguments' clause'
+        | argument == old -> field || decreasesThrough arguments' clause'
     _ -> False
+
+{- | Whether a call of a definition that calls the definition of the hole is
+smaller than the clause through each of its calls of the definition of the
+hole. The values are the arguments of the call, in the order of its
+parameters. See Note [Mutual recursion].
+-}
+smallerThrough :: [[Maybe (Int, Bool)]] -> [Maybe Index] -> [Index] -> Bool
+smallerThrough calls values clause = not (null calls) && all through calls
+  where
+    through call =
+        decreasesThrough
+            [ do
+                (position, field) <- slot
+                value <- join (lookup position (zip [0 ..] values))
+                pure (value, field)
+            | slot <- call
+            ]
+            clause
+
+{- Note [Mutual recursion]
+~~~~~~~~~~~~~~~~~~~~~~~~~~
+A proof can call a definition that calls the definition of the hole:
+
+    toFromOne (X0 b) o = case o of OneX0 o' -> toFromDoubleOne b o'
+
+where toFromDoubleOne b o calls toFromOne b o. GHC accepts such a call, and
+it does not check that the recursion ends. So a call through another
+definition is a candidate only when the host knows each call of the hole's
+definition in that definition's body, as the parameter of the definition
+that each argument is, or a field of it (Mutual), and when the definition
+calls nothing else of the cycle. Then the call toFromDoubleOne b o' of the
+hole gives the call toFromOne b o' through the body, and that call must be
+lexicographically smaller than the clause, as a call of the induction
+hypothesis must (Note [The induction hypothesis]). A field of an argument is
+smaller than the argument. The host also checks that the definition calls
+itself only with its parameters or their fields at the same positions, so
+that its own recursion does not make the arguments larger. This is the
+size-change principle (Lee, Jones, and Ben-Amram, POPL 2001) for cycles of
+two definitions.
+-}
 
 -- | Whether an index term is inside another, through constructors.
 strictSubtermOf :: Index -> Index -> Bool
@@ -1148,11 +1225,25 @@ goalAutomaton limits problem root = rounds 0 Map.empty [root]
                , all ((<= bound) . indexSize) (typeIndices state')
                ]
             <> [ transition (Use InductionHypothesis (componentName component) choice Forward) children
-               | Just (Induction component clause) <- [problemInduction problem]
+               | Just (Induction component clause _) <- [problemInduction problem]
                , isNothing (equalitySides (componentResult component))
                , substitution <- applications component state
                , choice <- inductionChoices component substitution clause
                , decreases (map known choice) clause
+               , Just children <-
+                    [ traverse
+                        (childState component substitution)
+                        [typ | (Argument typ, Child) <- zip (componentParameters component) choice]
+                    ]
+               ]
+            -- See Note [Mutual recursion].
+            <> [ transition (Use InductionHypothesis (componentName component) choice Forward) children
+               | Just (Induction _ clause mutuals) <- [problemInduction problem]
+               , Mutual component calls <- mutuals
+               , isNothing (equalitySides (componentResult component))
+               , substitution <- applications component state
+               , choice <- mutualChoices component substitution
+               , smallerThrough calls (map known choice) clause
                , Just children <-
                     [ traverse
                         (childState component substitution)
@@ -1194,6 +1285,20 @@ goalAutomaton limits problem root = rounds 0 Map.empty [root]
                           , normalType equations scoped == normalType equations (substituteType substitution typ)
                           ]
             | (parameter, old) <- zip (componentParameters component) (clause <> repeat (IVar ""))
+            ]
+    -- An ordinary argument of a mutual call is a child, or a variable of
+    -- the scope of its type.
+    mutualChoices component substitution =
+        sequence
+            [ case parameter of
+                Foreach name _ -> [Given (Map.findWithDefault (IVar name) name (substitutionIndices substitution))]
+                Argument typ ->
+                    Child
+                        : [ Given (IVar name)
+                          | (name, scoped) <- Map.toList (problemScope problem)
+                          , normalType equations scoped == normalType equations (substituteType substitution typ)
+                          ]
+            | parameter <- componentParameters component
             ]
     known argument = case argument of
         Given index -> Just index
@@ -1697,11 +1802,16 @@ recursive call].
 -}
 inductionCalls :: Problem -> [(Text, Type)]
 inductionCalls problem = case problemInduction problem of
-    Just (Induction component clause) ->
+    Just (Induction component clause mutuals) ->
         [ (Text.unwords (componentName component : names), result)
         | (names, result) <- scopeCalls problem component
         , decreases (map (Just . IVar) names) clause
         ]
+            <> [ (Text.unwords (componentName mutual : names), result)
+               | Mutual mutual calls <- mutuals
+               , (names, result) <- scopeCalls problem mutual
+               , smallerThrough calls (map (Just . IVar) names) clause
+               ]
     _ -> []
 
 {- | The calls of the lemmas from evidence whose result type is an equality,
