@@ -34,13 +34,11 @@ import Data.Proxy (Proxy (..))
 import Data.Text (Text)
 import qualified Data.Text as T
 import Data.Typeable (tyConPackage, typeRep, typeRepTyCon)
-import GHC.Builtin.Types (intTy, listTyCon)
 import GHC.Core.Predicate (getClassPredTys_maybe)
 import GHC.Core.TyCon (TyCon)
 import GHC.Core.Type (getTyVar_maybe, mkTyConTy, substTyWith, tyConsOfType)
 import qualified GHC.Core.Type as GHC
 import GHC.Exts (Any)
-import GHC.Tc.Utils.TcType (tcSplitNestedSigmaTys)
 import GHC.Types.Name (getName, getOccString, nameModule_maybe)
 import GHC.Types.Unique.Set (nonDetEltsUniqSet)
 import GHC.Types.Var.Set (elemVarSet)
@@ -61,6 +59,7 @@ import qualified Test.QuickCheck as QC
 import Unsafe.Coerce (unsafeCoerce)
 
 import Data.CFTA.GHC.Erase (erase)
+import Data.CFTA.GHC.Internal.Compat (intTy, listTyCon, splitSigma)
 import Data.CFTA.GHC.Session (
     SessionOptions (..),
     compileExpression,
@@ -115,7 +114,7 @@ withGhcSignature imports declarations functions extras action = do
         carrierTypes <- traverse (\name -> typeOf ("undefined :: " <> name)) carrierNames
         let function make (name, expression) = do
                 typ <- typeOf expression
-                let (bound, theta, body) = tcSplitNestedSigmaTys typ
+                let (bound, theta, body) = splitSigma typ
                     constraints =
                         [ (getOccString cls, args)
                         | p <- theta

@@ -6,6 +6,7 @@ names from here and have no CPP. See Note [Two versions of GHC].
 -}
 module Data.CFTA.GHC.Internal.Compat (
     -- * Wired-in types and constructors
+    intTy,
     liftedTypeKind,
     listTyCon,
     unitTyCon,
@@ -103,7 +104,7 @@ import GHC.Builtin.KnownKeys (
  )
 import GHC.Builtin.Modules (gHC_INTERNAL_BASE, gHC_INTERNAL_ERR, gHC_INTERNAL_UNSAFE_COERCE)
 import GHC.Builtin.WiredIn.Prim (alphaTy, betaTy)
-import GHC.Builtin.WiredIn.Types (consDataCon, liftedTypeKind, listTyCon, manyDataConTy, mkListTy, nilDataCon, tupleDataCon, unitTyCon)
+import GHC.Builtin.WiredIn.Types (consDataCon, intTy, liftedTypeKind, listTyCon, manyDataConTy, mkListTy, nilDataCon, tupleDataCon, unitTyCon)
 import GHC.Core.DataCon (dataConWrapperType)
 import GHC.Core.TyCo.Rep (Matchability)
 import GHC.Core.Type (mkVisFunTysManyU)
@@ -132,7 +133,7 @@ import GHC.Builtin.Names (
     unsatisfiableClassNameKey,
     withDictClassKey,
  )
-import GHC.Builtin.Types (consDataCon, liftedTypeKind, listTyCon, mkListTy, nilDataCon, tupleDataCon, unitTyCon)
+import GHC.Builtin.Types (consDataCon, intTy, liftedTypeKind, listTyCon, mkListTy, nilDataCon, tupleDataCon, unitTyCon)
 import GHC.Builtin.Types.Prim (alphaTy, betaTy)
 import GHC.Core.DataCon (dataConNonlinearType)
 import GHC.Core.Type (mkVisFunTysMany)
