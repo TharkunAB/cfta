@@ -344,8 +344,8 @@ ones that GHC accepts after GHC's own fits.
 | schemes | the types of the data constructors and of the source-table functions |
 | datatypes | the data constructors of each type constructor that the problem names |
 | scope | the local term variables of the hole, with their types |
-| components | the candidates of the hole whose result type is an equality, or has the head of the goal's type: lemmas, constructors of relations, and functions; a `foreach` binder is a dependent parameter, and an invisible variable an implicit one |
-| induction | the definition that holds the hole and the clause's argument for each parameter: the right side of a given equality on the parameter in the hole's implications (as `n ~ 'Succ k` after a match on `n`), or the parameter itself |
+| components | the candidates of the hole whose result type is an equality, or has the head of the goal's type: lemmas, constructors of relations, and functions; a `foreach` binder is a dependent parameter, and an invisible variable an implicit one. A definition of the same module that depends on the definition that holds the hole is not a component: a candidate that uses it type-checks and loops |
+| induction | the definition that holds the hole and the clause's argument for each parameter, from the patterns of the clause in the renamed source, found by the hole's span. The givens of the hole's implications do not name the pattern of an ordinary argument, as the `SleS p` of `leTrans (SleS p) (SleS q) = _` |
 
 Each candidate text is parsed as an expression, renamed in the hole's local
 environment, and checked against the hole's type under its implications, as
@@ -355,6 +355,13 @@ variables of each use (entry 5 of `pita-notes.md`). The host tries them in
 this order and keeps the first that GHC accepts. A split keeps a branch's
 first accepted candidate. The names `Refl`, `sym`, `trans`, and `cong` must
 be in scope for a form that uses them.
+
+The core gives text today. For the host it must give structure instead,
+and the host renders at the edge: the forms of one derivation as
+alternatives, the alternatives of each branch of a split (the base branch of
+`revAppend` fails on its first form), and the instantiation of the type
+variables of each use, for the type applications. Which dependency data and
+which source patterns a plugin can reach in the fork is not yet checked.
 
 ## Plan
 
