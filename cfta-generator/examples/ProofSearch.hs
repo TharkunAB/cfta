@@ -560,7 +560,30 @@ indexedHoles =
         [var "n", var "x"]
         (nats ["n"] <> [("x", elementType)])
         (FirstSplit "case n of { Zero -> VNil; Succ n' -> VCons x (replicateV n' x) }")
+    , transportHole
+        "vecPlusZero n v = _"
+        [("v", vec elementType (var "n"))]
+        (vec elementType (plus (var "n") zero))
+        "case plusZero n of Refl -> v"
+    , transportHole "leSelfPlusZero n = _" [] (le (var "n") (plus (var "n") zero)) "case plusZero n of Refl -> leRefl n"
     ]
+
+-- | A hole whose goal needs an equation of its indices, with leRefl and plusZero.
+transportHole :: Text -> [(Name, Type)] -> Type -> Text -> Hole
+transportHole name scope goal expected =
+    Hole
+        name
+        ( Problem
+            equations
+            schemes
+            datatypes
+            (Map.fromList (nats ["n"] <> scope))
+            (leRefl : plusZero : indexedComponents)
+            []
+            Nothing
+            goal
+        )
+        (First expected)
 
 -- | A goal without a proof from the lemmas: the search must end without a candidate.
 unprovable :: Hole

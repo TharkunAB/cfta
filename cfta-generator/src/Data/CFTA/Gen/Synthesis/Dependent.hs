@@ -522,6 +522,12 @@ data Step
       Trans of a Cong chain and the rest. See Note [Equality states].
       -}
       Rewrite !Index ![Int] !Source !Name ![Argument] !Direction
+    | {- | A use of an equation at an index term of a goal that is not an
+      equality, as for 'Use'. The children are the proofs of the use's
+      ordinary parameters, then the derivation of the rewritten goal. See
+      Note [Transport].
+      -}
+      Transport !Source !Name ![Argument] !Direction
     deriving (Eq, Ord, Show)
 
 {- | A derivation: a term of the automaton. 'renderDerivation' writes one as
@@ -971,6 +977,15 @@ goalAutomaton limits problem root = rounds 0 Map.empty [root]
                , substitution <- applications component state
                , Just children <- [traverse (childState component substitution) [typ | Argument typ <- componentParameters component]]
                ]
+            <> [ transition (Transport (ruleSource rule) (ruleName rule) (arguments rule substitution) direction) (proofs <> [state'])
+               | (subterm, replace) <- typeSubterms state
+               , rule <- rules
+               , (direction, substitution, other) <- rewritesBy problem rule subterm
+               , Just proofs <- [traverse (proofState substitution) (ruleProofs rule)]
+               , let state' = normalType equations (replace other)
+               , state' /= state
+               , all ((<= bound) . indexSize) (typeIndices state')
+               ]
             <> [ transition (Use InductionHypothesis (componentName component) choice Forward) children
                | Just (Induction component clause) <- [problemInduction problem]
                , isNothing (equalitySides (componentResult component))
@@ -1045,6 +1060,34 @@ goalAutomaton limits problem root = rounds 0 Map.empty [root]
         ]
     proofState substitution typ =
         uncurry equalityType <$> equalitySides (normalType equations (substituteType substitution typ))
+
+{- Note [Transport]
+~~~~~~~~~~~~~~~~~~~~
+A goal that is not an equality can need an equation for its indices: a
+vector `v :: Vec a n` fits the goal `Vec a (plus n 'Zero)` only through
+`plusZero n`. A Transport step uses an equation at an index term of the goal,
+as a Rewrite step does at an equality, and its child is the goal with the
+other side of the equation in place. It is written as a match on the use:
+
+    case plusZero n of Refl -> v
+
+The match gives GHC the equation as a given, so the child's type fits the
+goal. The same rules as for Rewrite apply: a side that is a bare variable
+does not start one, and the new index terms are no larger than the largest
+of the goal plus a slack.
+-}
+
+-- | Each subterm of the index terms of a type, with a function that replaces it.
+typeSubterms :: Type -> [(Index, Index -> Type)]
+typeSubterms typ = case typ of
+    TCon constructor arguments ->
+        [ (subterm, \replacement -> TCon constructor (before <> [replace replacement] <> after))
+        | position <- [0 .. length arguments - 1]
+        , (before, argument : after) <- [splitAt position arguments]
+        , (subterm, replace) <- typeSubterms argument
+        ]
+    TVar _ -> []
+    TIndex index -> [(subterm, TIndex . replace) | (subterm, _, replace) <- subterms index]
 
 -- | The equality type of two index terms.
 equalityType :: Index -> Index -> Type
@@ -1163,6 +1206,10 @@ scope, and not trans, sym, or cong. Each use appears once.
 renderDerivation :: Derivation -> Text
 renderDerivation derivation = case derivation of
     Node (Use _ name arguments Forward) children -> application name arguments children
+    -- See Note [Transport].
+    Node (Transport _ name arguments _) children
+        | (proofs, [rest]) <- splitAt (length children - 1) children ->
+            "case " <> application name arguments proofs <> " of Refl -> " <> renderDerivation rest
     _ -> chain (uses' derivation)
   where
     chain scrutinees = case scrutinees of
