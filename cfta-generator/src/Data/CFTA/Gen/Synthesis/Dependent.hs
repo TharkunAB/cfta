@@ -529,6 +529,10 @@ data Step
       Note [Transport].
       -}
       Transport !Source !Name ![Argument] !Direction
+    | -- | A function whose argument type has no value, as @\\case {}@. See Note [Absurd arguments].
+      Absurd
+    | -- | A variable of the scope whose type has no value, as @case x of {}@. See Note [Absurd arguments].
+      Eliminate !Name
     deriving (Eq, Ord, Show)
 
 {- | A derivation: a term of the automaton. 'renderDerivation' writes one as
@@ -1017,6 +1021,12 @@ goalAutomaton limits problem root = rounds 0 Map.empty [root]
         | (name, typ) <- Map.toList (problemScope problem)
         , normalType equations typ == state
         ]
+            -- See Note [Absurd arguments].
+            <> [transition Absurd [] | TCon "->" [argument, _] <- [state], uninhabited problem argument]
+            <> [ transition (Eliminate name) []
+               | (name, typ) <- Map.toList (problemScope problem) <> problemHypotheses problem
+               , uninhabited problem typ
+               ]
             <> [ transition (Use Lemma (componentName component) (applied component substitution) Forward) children
                | component <- usableComponents problem
                , isNothing (equalitySides (componentResult component))
@@ -1261,6 +1271,9 @@ scope, and not trans, sym, or cong. Each use appears once.
 renderDerivation :: Derivation -> Text
 renderDerivation derivation = case derivation of
     Node (Use _ name arguments Forward) children -> application name arguments children
+    -- See Note [Absurd arguments].
+    Node Absurd _ -> "\\case {}"
+    Node (Eliminate name) _ -> "case " <> name <> " of {}"
     -- See Note [Transport].
     Node (Transport _ name arguments _) children
         | (proofs, [rest]) <- splitAt (length children - 1) children ->
@@ -1505,6 +1518,46 @@ splitVariables problem = nubOrd (blocking <> constructed <> evidence)
         , Just constructors <- [Map.lookup name (problemDatatypes problem)]
         , any (`elem` map componentName (problemComponents problem)) constructors
         ]
+
+{- Note [Absurd arguments]
+~~~~~~~~~~~~~~~~~~~~~~~~~~
+A type with no value proves every goal, and a function from it proves a
+negation: decEqSize Zero (Succ _) = No (\case {}), with Not a = a -> Void.
+A type has no value when it is an equality whose two sides have different
+constructors at one place of their normal forms (Zero :~: Succ n), or a
+data type where no constructor's result type unifies with it (LE (Succ m)
+Zero). So a state of a function type whose argument type has no value has
+the leaf Absurd, written \case {}, and a variable of the scope or a
+hypothesis whose type has no value gives every state the leaf Eliminate,
+written case x of {}. A call stays open: the unification treats it as a
+match for every index term, so that a type with a call has a value.
+-}
+
+{- | Whether a type has no value: an equality of two index terms with
+different constructors at one place, or a data type where no constructor's
+result type unifies with it. See Note [Absurd arguments].
+-}
+uninhabited :: Problem -> Type -> Bool
+uninhabited problem typ = case normalType (problemEquations problem) typ of
+    TCon ":~:" [TIndex left, TIndex right] -> clash left right
+    typ'@(TCon name _)
+        | Just constructors@(_ : _) <- Map.lookup name (problemDatatypes problem) -> all (impossible typ') constructors
+    _ -> False
+  where
+    clash left right = case (left, right) of
+        (ICon c arguments, ICon c' arguments')
+            | c /= c' -> True
+            | otherwise -> or (zipWith clash arguments arguments')
+        _ -> False
+    impossible typ' constructor = case constructorSignature problem constructor of
+        Just (variables, _, result) ->
+            let flexible = ["?" <> variable | variable <- variables]
+                renaming =
+                    Substitution
+                        (Map.fromList [(variable, IVar ("?" <> variable)) | variable <- variables])
+                        (Map.fromList [(variable, TVar ("?" <> variable)) | variable <- variables])
+             in isNothing (unifyLoosely (Set.fromList flexible) emptySubstitution (substituteType renaming result) typ')
+        Nothing -> False
 
 -- | The name of the type constructor of a type.
 datatypeName :: Type -> Maybe Name

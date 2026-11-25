@@ -1046,12 +1046,24 @@ rightOf problem derivation left = case derivation of
             | (i, l) <- zip [0 :: Int ..] ls
             ]
 
+-- Negations: a function from a type with no value, and a hypothesis of one.
+absurdHoles :: [Hole]
+absurdHoles =
+    [ indexedHole "zeroNeqSucc = _" [] Nothing (zeroSucc `functionOf` void) (First "\\case {}")
+    , outside "fromAbsurd eq = _" [] [] [("eq", zeroSucc)] void (First "case eq of {}")
+    , indexedHole "succNotLeZero = _" [] Nothing (le (suc (var "m")) zero `functionOf` void) (First "\\case {}")
+    , indexedHole "zeroLeAny = _" [] Nothing (le zero (var "m") `functionOf` void) Nothing'
+    ]
+  where
+    zeroSucc = zero =~ suc (var "n")
+    void = TCon "Void" []
+
 main :: IO ()
 main = do
     hSetBuffering stdout LineBuffering
     failures <-
         fmap concat . mapM run $
-            holes <> [unprovable, notTerms] <> plfhHoles <> indexedHoles <> listHoles <> [evidenceHole] <> wideHoles
+            holes <> [unprovable, notTerms] <> plfhHoles <> indexedHoles <> listHoles <> [evidenceHole] <> wideHoles <> absurdHoles
     unless (null failures) $ do
         mapM_ Text.putStrLn failures
         exitFailure
