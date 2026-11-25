@@ -1587,13 +1587,20 @@ splitsWithin limits depth problem
         , Just constructors <- [datatypeName typ >>= (`Map.lookup` problemDatatypes problem)]
         ]
     -- A call of an equality of two constructor terms has the one branch
-    -- Refl, under the unifier of the two sides.
+    -- Refl, under the unifier of the two sides, and so does a call of a
+    -- lemma from evidence whose unifier refines a type of the scope.
     reflSplits =
         [ (call, [(ICon "Refl" [], refined)])
         | (call, typ) <- inductionCalls problem
         , Just (left@(ICon _ _), right@(ICon _ _)) <- [equalitySides typ]
         , Just refined <- [matchOnRefl problem left right (problemGoal problem)]
         ]
+            <> [ (call, [(ICon "Refl" [], refined)])
+               | (call, typ) <- lemmaCalls problem
+               , Just (left, right) <- [equalitySides typ]
+               , Just refined <- [matchOnRefl problem left right (problemGoal problem)]
+               , problemScope refined /= problemScope problem
+               ]
     result = until (`Map.notMember` problemScope problem) (<> "'") "r"
     alternatives (value, problem') =
         [ renderIndex value <> " -> " <> (if "case " `Text.isPrefixOf` body then "(" <> body <> ")" else body)
@@ -1628,7 +1635,12 @@ b2), as for a match on Refl in a function:
     case synthUnique l1 l2 of { Refl -> Refl }
 
 An equality with a variable on a side is a rule of the search, and it gives
-no split.
+no split. A lemma from evidence whose result is an equality gives the same
+split when the unifier refines a type of the scope, so that another call
+fits: normalParSteps nm ps needs nm :: Normal m' after normalPar nm p ::
+m :~: m', and the split is
+
+    case normalPar nm p of { Refl -> normalParSteps nm ps }
 -}
 
 {- | The calls of the induction hypothesis with a variable of the scope for
@@ -1638,14 +1650,32 @@ recursive call].
 inductionCalls :: Problem -> [(Text, Type)]
 inductionCalls problem = case problemInduction problem of
     Just (Induction component clause) ->
-        [ ( Text.unwords (componentName component : names)
-          , normalType equations (substituteType substitution (componentResult component))
-          )
-        | let binders = Set.fromList ([name | Foreach name _ <- componentParameters component] <> componentTypeVariables component)
-        , (names, substitution) <- choose binders emptySubstitution (componentParameters component)
+        [ (Text.unwords (componentName component : names), result)
+        | (names, result) <- scopeCalls problem component
         , decreases (map (Just . IVar) names) clause
         ]
     _ -> []
+
+{- | The calls of the lemmas from evidence whose result type is an equality,
+with a variable of the scope for each argument: the call as text, and its
+result type. See Note [Matches on a recursive call].
+-}
+lemmaCalls :: Problem -> [(Text, Type)]
+lemmaCalls problem =
+    [ (Text.unwords (componentName component : names), result)
+    | component <- usableComponents problem
+    , isJust (equalitySides (componentResult component))
+    , not (null [() | Argument _ <- componentParameters component])
+    , (names, result) <- scopeCalls problem component
+    ]
+
+-- | The calls of a component with a variable of the scope for each argument: the arguments, and the result type.
+scopeCalls :: Problem -> Component -> [([Name], Type)]
+scopeCalls problem component =
+    [ (names, normalType equations (substituteType substitution (componentResult component)))
+    | let binders = Set.fromList ([name | Foreach name _ <- componentParameters component] <> componentTypeVariables component)
+    , (names, substitution) <- choose binders emptySubstitution (componentParameters component)
+    ]
   where
     equations = problemEquations problem
     choose binders substitution parameters = case parameters of
