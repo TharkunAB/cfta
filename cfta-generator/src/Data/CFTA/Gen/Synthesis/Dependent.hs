@@ -533,6 +533,10 @@ data Step
       Absurd
     | -- | A variable of the scope whose type has no value, as @case x of {}@. See Note [Absurd arguments].
       Eliminate !Name
+    | {- | A function from an equality whose sides unify, as @\\Refl -> neq Refl@: the
+      derivation of the result under the unifier. See Note [Matches on Refl].
+      -}
+      Intro !Derivation
     deriving (Eq, Ord, Show)
 
 {- | A derivation: a term of the automaton. 'renderDerivation' writes one as
@@ -915,6 +919,15 @@ indexType problem = go
 functionType :: Type -> Type -> Type
 functionType argument result = TCon "->" [argument, result]
 
+{- | The applications of a value of a type: with no arguments, and then with
+each argument of its function type in turn, and the type of the result.
+-}
+applicationsOf :: Type -> [([Type], Type)]
+applicationsOf typ =
+    ([], typ) : case typ of
+        TCon "->" [argument, result] -> [(argument : arguments, result') | (arguments, result') <- applicationsOf result]
+        _ -> []
+
 -- | Whether a type variable is flexible. See Note [Typed bindings].
 flexibleVariable :: Name -> Bool
 flexibleVariable = Text.isPrefixOf "?"
@@ -970,8 +983,10 @@ states as the limit leaves, and the search is then truncated.
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 A state of a type that is not an equality, as `LE ('Succ m) ('Succ n)` or
 `Vec a ('Succ n)`, has a transition for each variable of the scope with the
-type, and for each use of a component (a constructor, a function, or a
-lemma) or of the induction hypothesis whose result type is the type:
+type, or with a function type whose result after some arguments is the type
+(`neq :: Not (m :~: n)` for the state Void, with a child for each argument),
+and for each use of a component (a constructor, a function, or a lemma) or
+of the induction hypothesis whose result type is the type:
 
   * The result type matches the state's type. A part of the result that is
     a call, as the `plus m n` of `vappend :: Vec a m -> Vec a n -> Vec a
@@ -1051,12 +1066,21 @@ goalAutomaton limits problem root = rounds 0 Map.empty [root]
                    ]
     -- See Note [Goals of other types].
     otherTransitions state =
-        [ transition (Use Local name [] Forward) []
+        [ transition (Use Local name (map (const Child) inputs) Forward) inputs
         | (name, typ) <- Map.toList (problemScope problem)
-        , normalType equations typ == state
+        , (inputs, result) <- applicationsOf (normalType equations typ)
+        , result == state
         ]
             -- See Note [Absurd arguments].
             <> [transition Absurd [] | TCon "->" [argument, _] <- [state], uninhabited problem argument]
+            -- See Note [Matches on Refl].
+            <> [ transition (Intro body) []
+               | TCon "->" [TCon ":~:" [TIndex left, TIndex right], result] <- [state]
+               , left /= right
+               , limitStates limits >= 100
+               , Just problem' <- [matchOnRefl problem left right result]
+               , body <- take 2 (derivations limits{limitStates = limitStates limits `div` 4} problem')
+               ]
             <> [ transition (Eliminate name) []
                | (name, typ) <- Map.toList (problemScope problem) <> problemHypotheses problem
                , uninhabited problem typ
@@ -1276,12 +1300,16 @@ expandDerivation (Node step children) = case step of
         _ -> used
 
 {- | The cost of a derivation: its number of steps. Refl costs nothing, so
-that a chain of uses that ends in Refl costs its uses.
+that a chain of uses that ends in Refl costs its uses. An Intro costs one
+more than its body.
 -}
 derivationCost :: Step -> [Int] -> Int
 derivationCost step costs = case step of
     Refl -> 0
+    Intro body -> 1 + termCost body
     _ -> 1 + sum costs
+  where
+    termCost (Node step' children) = derivationCost step' (map termCost children)
 
 -- | The derivations of a goal, smallest first, as a lazy list.
 derivations :: Limits -> Problem -> [Derivation]
@@ -1308,6 +1336,8 @@ renderDerivation derivation = case derivation of
     -- See Note [Absurd arguments].
     Node Absurd _ -> "\\case {}"
     Node (Eliminate name) _ -> "case " <> name <> " of {}"
+    -- See Note [Matches on Refl].
+    Node (Intro body) _ -> "\\Refl -> " <> renderDerivation body
     -- See Note [Transport].
     Node (Transport _ name arguments _) children
         | (proofs, [rest]) <- splitAt (length children - 1) children ->
@@ -1364,6 +1394,7 @@ renderTerm (Node step children) = case step of
             "cong @" <> parenthesized context <> " " <> parenthesized (renderTerm child)
     Cong _ _
         | [child] <- children -> "case " <> renderTerm child <> " of Refl -> Refl"
+    Intro body -> "\\Refl -> " <> renderTerm body
     _ -> renderDerivation (Node step children)
   where
     application name arguments = Text.unwords (name : fill arguments children)
@@ -1592,6 +1623,55 @@ uninhabited problem typ = case normalType (problemEquations problem) typ of
                         (Map.fromList [(variable, TVar ("?" <> variable)) | variable <- variables])
              in isNothing (unifyLoosely (Set.fromList flexible) emptySubstitution (substituteType renaming result) typ')
         Nothing -> False
+
+{- Note [Matches on Refl]
+~~~~~~~~~~~~~~~~~~~~~~~~~
+The negation of an equality whose sides unify, as Not ('Succ m :~: 'Succ n),
+needs a function that matches on Refl:
+
+    No (\Refl -> neq Refl)    with neq :: Not (m :~: n)
+
+The match gives GHC the given 'Succ m ~ 'Succ n, and so m ~ n. The search
+writes the given as the unifier of the two sides, here m := n, and applies it
+to the scope, the hypotheses, and the result type. The body is a derivation of
+the result in this refined problem: there neq :: Not (n :~: n), and Refl
+proves its argument. The refinement holds only inside the function, so the
+body is its own search, and the Intro step holds its derivation. A state of
+the function type gets an Intro for each of the first two derivations of the
+body.
+
+The body's search has a quarter of the states of its search, and a search
+with fewer than 100 states has no Intro, so that the searches nest at most
+three deep. A unifier that binds nothing gives no Intro: the problem of the
+body is then the same problem.
+-}
+
+{- | The problem of the body of a match on Refl: the unifier of the two
+sides refines the problem, and the goal is the result. Nothing when the sides
+clash or the unifier binds nothing. See Note [Matches on Refl].
+-}
+matchOnRefl :: Problem -> Index -> Index -> Type -> Maybe Problem
+matchOnRefl problem left right result = do
+    unifier <- unifyIndexLoosely (indexVariables left <> indexVariables right) emptySubstitution left right
+    if Map.null (substitutionIndices unifier)
+        then Nothing
+        else Just (refineProblem unifier problem{problemGoal = result})
+
+{- | A problem with the bindings of a refinement in its goal, the types of its
+scope, its hypotheses, and the clause arguments of its induction hypothesis.
+-}
+refineProblem :: Substitution -> Problem -> Problem
+refineProblem refinement problem =
+    problem
+        { problemScope = Map.map refine (problemScope problem)
+        , problemHypotheses = [(name, refine hypothesis) | (name, hypothesis) <- problemHypotheses problem]
+        , problemInduction =
+            (\induction -> induction{inductionArguments = map (resolveIndex refinement) (inductionArguments induction)})
+                <$> problemInduction problem
+        , problemGoal = refine (problemGoal problem)
+        }
+  where
+    refine = resolveType refinement
 
 -- | The name of the type constructor of a type.
 datatypeName :: Type -> Maybe Name

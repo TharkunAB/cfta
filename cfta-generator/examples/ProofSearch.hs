@@ -1095,6 +1095,32 @@ leAntisymHole =
             [Argument (le (var "m") (var "n")), Argument (le (var "n") (var "m"))]
             (var "m" =~ var "n")
 
+-- A negation from a match on Refl.
+decisionHoles :: [Hole]
+decisionHoles =
+    [ Hole
+        "succNeq neq = _"
+        ( decisionProblem
+            [("neq", (var "m" =~ var "n") `functionOf` void)]
+            Nothing
+            ((suc (var "m") =~ suc (var "n")) `functionOf` void)
+        )
+        (First "\\Refl -> neq Refl")
+    ]
+  where
+    void = TCon "Void" []
+    dec p = TCon "Dec" [p]
+    decisionProblem scope =
+        Problem
+            equations
+            schemes
+            (Map.insert "Dec" ["Yes", "No"] datatypes)
+            (Map.fromList (nats ["m", "n"] <> scope))
+            [ Component "Yes" ["p"] [Argument (TVar "p")] (dec (TVar "p"))
+            , Component "No" ["p"] [Argument (TVar "p" `functionOf` void)] (dec (TVar "p"))
+            ]
+            []
+
 main :: IO ()
 main = do
     hSetBuffering stdout LineBuffering
@@ -1109,6 +1135,7 @@ main = do
                 <> wideHoles
                 <> absurdHoles
                 <> [leAntisymHole]
+                <> decisionHoles
     unless (null failures) $ do
         mapM_ Text.putStrLn failures
         exitFailure
