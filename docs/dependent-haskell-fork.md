@@ -25,8 +25,13 @@ versions of a package that head.hackage also has (for example
 
 ## Status on 2026-11-25
 
-With four local patches, on compiler `ce90ccbe2e`, every package builds
-(`cabal build all`), and the tests of `cfta-ghc` pass. The parts of the GHC
+With four local patches, on compiler `7fd0ca5ce2` (promoted on 2026-11-25),
+every package builds (`cabal build all`), and the tests of `cfta-ghc` pass.
+A promotion of `_build/current` keeps the compiler's version and the
+`-inplace` unit ids of its packages, so cabal does not see that the
+interfaces of the boot packages changed. After a promotion, move the store
+`~/.cabal/store/ghc-10.1.20261115.1-inplace` and the fork's directory under
+`dist-newstyle/build/x86_64-linux/` aside, and build again. The parts of the GHC
 API that differ between GHC 9.14 and GHC 10.1 are in
 `Data.CFTA.GHC.Internal.Compat` of `cfta-ghc`, behind `MIN_VERSION_ghc`, so
 that the packages also build with GHC 9.14. The tests of `cfta-ghc` need the

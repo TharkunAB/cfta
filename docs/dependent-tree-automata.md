@@ -2,8 +2,9 @@
 
 Status: 2026-11-25. `Data.CFTA.Gen.Synthesis.Dependent` has the core of
 index terms and normal forms, the search for equality goals and for goals
-of relations and vectors (`search`, `candidates`), and case splits for whole
-proofs by induction, also on evidence (`splits`). The example
+of relations and vectors (`search`, `candidates`), proofs from types with no
+value, matches on `Refl`, and case splits for whole proofs by induction, on
+evidence, and on a recursive call (`splits`). The example
 `cfta-proof-search` runs it on holes from HaskLib and PLFH. The plugin
 `Data.CFTA.GHC.Dependent` of `cfta-ghc` gives its candidates as fits for the
 typed holes of the fork, and GHC checks each candidate (see [The GHC
@@ -236,6 +237,34 @@ call can pass a variable of the scope that is the clause's ordinary argument
 or inside it, as `leTrans pmn' pnp'` above. The definition that holds the
 hole is only the induction hypothesis, not an ordinary component.
 
+A type with no value proves every goal, and a function from it proves a
+negation. A type has no value when it is an equality whose sides have
+different constructors at one place (`'Zero :~: 'Succ n`), or a data type
+where no constructor's result unifies with it (`LE ('Succ m) 'Zero`). So a
+function state with such an argument has the leaf `\case {}`, and a
+variable or a hypothesis of such a type gives each state the leaf `case x
+of {}`.
+
+A variable of the scope with a function type proves the result of its type,
+with a child for each argument: `neq :: Not (m :~: n)` proves `Void` from a
+proof of `m :~: n`. The negation of an equality whose sides unify, as `Not
+('Succ m :~: 'Succ n)`, needs a function that matches on `Refl`. The unifier
+of the two sides (`m := n`) refines the scope and the result, and the body
+is its own search in the refined problem:
+
+    No (\Refl -> neq Refl)
+
+A nested search has a quarter of the states, so that the searches nest at
+most three deep.
+
+A split can also match on a call of the induction hypothesis whose result is
+a data type and not an equality, as the step case of a decision procedure
+does. Each constructor of the result type gives a branch, a field of an
+equality type is a hypothesis of the branch, and the splits whose branches
+do not split come first:
+
+    case decEqSize m n of { Yes r1 -> Yes (case r1 of Refl -> Refl); No r1 -> No (\Refl -> r1 Refl) }
+
 For a proof, each inhabitant of the goal is as good as another. For a
 program of an indexed type the type does not fix the meaning: the second
 split of `vappend` is `... VCons x (vappend xs' (VCons x ys'))`, which has
@@ -314,7 +343,12 @@ clause arguments of the induction hypothesis:
 
     case n of { Zero -> plusZero m; Succ n' -> (case plusSucc m n' of Refl -> case plusComm m n' of Refl -> Refl) }
 
-A split is a candidate when each branch has one. Splits go one level deep.
+A split is a candidate when each branch has one. GHC can reject a candidate
+that the search accepts, so each branch gives its first three candidates,
+and the splits of a variable are the combinations of one candidate of each
+branch, the first candidates first, at most six. A branch can split again,
+two levels deep in all, and the splits whose branches do not split come
+first.
 
 The first candidates and splits of the example compile on compiler
 `844f309834` of the fork at `-O0`, as the bodies of their definitions, and a
@@ -346,10 +380,15 @@ its local variables, and the givens of its implications, as the fork's own
 hole fits restore them), checks it against the hole's type, and solves the
 wanteds under the hole's implications. The definition of the hole is not a
 local variable of the check, because a recursive call has the polymorphic
-type of the signature. It gives the texts that GHC accepts as fits, before GHC's own
-fits. A hole that does not translate gets GHC's fits only. A derivation has
-two forms, the case chain and the term form, so that a form that GHC rejects
-leaves the other one.
+type of the signature. The fork runs the plugin in the local environment of
+the hole, which names the definition by its monomorphic binder, so the check
+removes that name. The plugin gives the texts that GHC accepts as fits,
+before GHC's own valid fits, and drops a fit of GHC that writes one of them.
+With Dependent Haskell, GHC also computes refinement fits by default and
+gives the plugin each list; the plugin searches once for each hole and adds
+its fits to the valid fits only. A hole that does not translate gets GHC's
+fits only. A derivation has two forms, the case chain and the term form, so
+that a form that GHC rejects leaves the other one.
 
 | Part of the problem | From GHC |
 | --- | --- |
@@ -361,7 +400,7 @@ leaves the other one.
 | scope and hypotheses | the local variables of the hole (`ctl_bndrs` of the hole's location): a variable of an equality type is a hypothesis, and another variable is in the scope. A variable of a variable pattern on a `foreach` argument is not in the binder stack, and the goal has a copy of it: the plugin finds it by its name |
 | givens | the equalities of a match on evidence (`m ~ 'Succ m1` for `leAntisym (SleS p) (SleS q) = _`), unified, and substituted in the goal and in the types of the local variables |
 | components | GHC's candidates of the hole whose types translate and whose results are an equality or have the type constructor of the goal. Not components: the local variables, the definition that holds the hole, the definitions of the module that use it (from the module's definitions and uses, `tcg_dus`), because a fit that uses one loops, and equalities between two variables (`Refl`, `sym`, `trans`), because the search has these steps itself |
-| induction | the definition that holds the hole and the patterns of its clause. GHC 10.1 keeps the renamed `Match` of the clause in the error context of the hole's location (`MatchInCtxt`), so the plugin needs no source lookup |
+| induction | the definition that holds the hole and the patterns of its clause. GHC 10.1 keeps the renamed `Match` of the clause in the error context of the hole's location (`MatchInCtxt`), so the plugin needs no source lookup. A wildcard is the variable `_`, as the hole's type names the binder of a wildcard on a `foreach` argument |
 
 The plugin is in an `OPTIONS_GHC` pragma of the module with the holes, and
 the module typechecks only (`-fno-code`). With a plugin, the fork turns off
@@ -376,20 +415,29 @@ typechecks each module with the first fit of each hole in its place. Each
 hole of `PiTAHoles.hs` gets a correct first fit: a lemma of HaskLib
 (`lengthZip xs ys`), a step case with its hypothesis, a proof by induction
 with a split, a clause with the induction hypothesis, a constructor of a
-relation (`SleS (leRefl n)`), and a transport (`case plusZeroR n of Refl ->
-v`). In `PiTANoRefl.hs`, `Refl` is not in scope, so that GHC rejects the
+relation (`SleS (leRefl n)`), a transport (`case plusZeroR n of Refl ->
+v`), the induction hypothesis on evidence (`case leAntisym p q of Refl ->
+Refl`), a negation (`No (\case {})`), the split on the recursive call of a
+decision, and a clause with a wildcard. In `PiTANoRefl.hs`, `Refl` is not in scope, so that GHC rejects the
 case chain of the step case of PLFH's `foldrPlusSeed`, and the plugin gives
 its term form.
 
+An evaluation punches a hole into each clause of the proofs of PLFH's Part 1
+(113 clauses, without the Connectives chapter, which defines functions and
+proves things about them in one module: entry 6). On `7fd0ca5ce2`, 99 holes
+get a fit that GHC accepts, and 71 of these fits are the book's own proof.
+The misses are the nested empty cases of the Relations chapter, a function
+argument with `foreach` parameters (`decIn`), a witness of a Sigma type,
+hypotheses with a `forall`, and two holes that do not translate.
+
 Not yet done:
 
-* A split is one text, with the first candidate of each branch. When GHC
-  rejects a branch, the plugin loses the split. The core must give the
-  candidates of each branch as alternatives.
 * The term form uses `sym`, `trans`, and `cong` without a check that they
   are in scope.
-* After the fork's hole fixes reach `_build/current`, GHC's own fits can
-  repeat the plugin's first fit.
+* GHC's own fits include definitions that use the definition of the hole
+  (`plusZeroL m` for `plusZeroR m = _`), which loop. The plugin leaves them.
+* A split on a recursive call can be on a call that decides nothing, as
+  `decEqNat m m`, inside a later alternative.
 
 ## Plan
 
@@ -408,9 +456,14 @@ Each step is one change that can be reviewed:
    hypothesis on ordinary arguments. Left: an index that only an argument
    fixes (`vappend (VCons x VNil) ys` at `Vec a ('Succ n)`), and the rule
    that a program uses each argument once.
-5. Partly done. The GHC host: the plugin `Data.CFTA.GHC.Dependent`, which
-   checks its candidates in GHC (see The GHC host). Left: the alternatives
-   of the branches of a split.
+5. Done. The GHC host: the plugin `Data.CFTA.GHC.Dependent`, which checks
+   its candidates in GHC, with alternatives for the branches of a split
+   (see The GHC host).
+6. Partly done. Decisions and negations: types with no value, matches on
+   `Refl`, variables of function types, and splits on a recursive call.
+   Left: a function argument with `foreach` parameters (`decIn decEq`), a
+   witness of a Sigma type (`Pair (plus m n) Refl`), and hypotheses with a
+   `forall`.
 
 The checker of the example uses the same normal forms as the automaton, so
 it tests only the bookkeeping of the automaton. The plugin's check
