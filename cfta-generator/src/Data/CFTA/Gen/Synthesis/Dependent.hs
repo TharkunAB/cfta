@@ -49,6 +49,7 @@ module Data.CFTA.Gen.Synthesis.Dependent (
     defaultLimits,
     Direction (..),
     Source (..),
+    Argument (..),
     Step (..),
     Derivation,
     Search (..),
@@ -64,7 +65,7 @@ import Control.Monad (foldM, zipWithM)
 import Data.Containers.ListUtils (nubOrd)
 import Data.Map.Strict (Map)
 import qualified Data.Map.Strict as Map
-import Data.Maybe (isJust, listToMaybe, mapMaybe)
+import Data.Maybe (fromMaybe, isJust, isNothing, listToMaybe, mapMaybe)
 import Data.Set (Set)
 import qualified Data.Set as Set
 import Data.Text (Text)
@@ -426,18 +427,19 @@ data Scheme = Scheme
     }
     deriving (Eq, Show, Read)
 
-{- | A proof search: the equations, the types of the constructors and the
-functions, the constructors of each data type (by the name of its type
-constructor, in order), the types of the variables in scope, the lemmas, the
-hypotheses in scope (a name and an equality type each), the induction
-hypothesis, and the goal. See Note [Typed bindings].
+{- | A search: the equations, the types of the constructors and the
+functions of index terms, the constructors of each data type (by the name of
+its type constructor, in order), the types of the variables in scope, the
+components (lemmas, constructors, and functions), the hypotheses in scope (a
+name and an equality type each), the induction hypothesis, and the goal. See
+Note [Typed bindings].
 -}
 data Problem = Problem
     { problemEquations :: !Equations
     , problemSchemes :: !(Map Name Scheme)
     , problemDatatypes :: !(Map Name [Name])
     , problemScope :: !(Map Name Type)
-    , problemLemmas :: ![Component]
+    , problemComponents :: ![Component]
     , problemHypotheses :: ![(Name, Type)]
     , problemInduction :: !(Maybe Induction)
     , problemGoal :: !Type
@@ -475,8 +477,17 @@ defaultLimits = Limits{limitStates = 2000, limitSlack = 4, limitCostSlack = 2, l
 data Direction = Forward | Backward
     deriving (Eq, Ord, Show)
 
--- | Where an equation comes from.
-data Source = Lemma | Hypothesis | InductionHypothesis
+{- | Where a step comes from: a component of the problem (a lemma, a
+constructor, or a function), a hypothesis, the induction hypothesis, or a
+variable of the scope.
+-}
+data Source = Lemma | Hypothesis | InductionHypothesis | Local
+    deriving (Eq, Ord, Show)
+
+{- | An argument of a use, in the order of the parameters: the index term of
+a dependent parameter, or a child of the step for an ordinary parameter.
+-}
+data Argument = Given !Index | Child
     deriving (Eq, Ord, Show)
 
 {- | A step of a derivation, the symbol of a transition of the automaton. See
@@ -485,10 +496,12 @@ Note [Equality states].
 data Step
     = -- | The two sides have one normal form.
       Refl
-    | {- | An equation with its dependent arguments and its direction. The
-      children are the proofs of its ordinary parameters.
+    | {- | A use of a component, a hypothesis, the induction hypothesis, or a
+      variable, with its arguments and its direction. The children are the
+      arguments of its ordinary parameters. A backward use is for an
+      equation only.
       -}
-      Use !Source !Name ![Index] !Direction
+      Use !Source !Name ![Argument] !Direction
     | -- | Two children: @l :~: m@ and @m :~: r@.
       Trans
     | {- | The left side, and the positions of its arguments where the right
@@ -501,7 +514,7 @@ data Step
       rewritten left side to the right side. 'search' gives each one as a
       Trans of a Cong chain and the rest. See Note [Equality states].
       -}
-      Rewrite !Index ![Int] !Source !Name ![Index] !Direction
+      Rewrite !Index ![Int] !Source !Name ![Argument] !Direction
     deriving (Eq, Ord, Show)
 
 {- | A derivation: a term of the automaton. 'renderDerivation' writes one as
@@ -562,6 +575,8 @@ data Rule = Rule
     -- ^ The variables that matching binds.
     , ruleArguments :: ![Name]
     -- ^ The dependent parameters, in order.
+    , ruleShape :: ![Maybe Name]
+    -- ^ Each parameter in order: the name of a dependent one, or Nothing.
     , ruleTypes :: ![(Name, Type)]
     -- ^ The types of the dependent parameters.
     , ruleTypeVariables :: !(Set Name)
@@ -576,7 +591,7 @@ data Rule = Rule
 -- | The rules of a problem: its lemmas, its hypotheses, and the induction hypothesis.
 problemRules :: Problem -> [Rule]
 problemRules problem =
-    mapMaybe (componentRule Lemma (const True)) (problemLemmas problem)
+    mapMaybe (componentRule Lemma (const True)) (problemComponents problem)
         <> mapMaybe hypothesisRule (problemHypotheses problem)
         <> maybe [] (maybe [] pure . inductionRule) (problemInduction problem)
   where
@@ -590,6 +605,7 @@ problemRules problem =
                 , ruleName = componentName component
                 , ruleBinders = Set.fromList (arguments <> componentTypeVariables component)
                 , ruleArguments = arguments
+                , ruleShape = map parameterName (componentParameters component)
                 , ruleTypes = [(name, typ) | Foreach name typ <- componentParameters component]
                 , ruleTypeVariables = Set.fromList (componentTypeVariables component)
                 , ruleLeft = left
@@ -599,15 +615,26 @@ problemRules problem =
                 }
     hypothesisRule (name, typ) = do
         (left, right) <- equalitySides (normalType equations typ)
-        pure (Rule Hypothesis name Set.empty [] [] Set.empty left right [] (const True))
+        pure (Rule Hypothesis name Set.empty [] [] [] Set.empty left right [] (const True))
     inductionRule (Induction component clause) =
-        componentRule InductionHypothesis (decreasing component clause) component
-    decreasing component clause substitution =
-        decreases
-            [ Map.findWithDefault (IVar name) name (substitutionIndices substitution)
-            | Foreach name _ <- componentParameters component
-            ]
-            clause
+        componentRule InductionHypothesis (inductionDecreases component clause) component
+
+{- | Whether a use of the definition that holds the hole decreases its
+dependent arguments. See Note [The induction hypothesis].
+-}
+inductionDecreases :: Component -> [Index] -> Substitution -> Bool
+inductionDecreases component clause substitution =
+    decreases
+        [ Map.findWithDefault (IVar name) name (substitutionIndices substitution)
+        | Foreach name _ <- componentParameters component
+        ]
+        clause
+
+-- | The name of a dependent parameter.
+parameterName :: Parameter -> Maybe Name
+parameterName parameter = case parameter of
+    Foreach name _ -> Just name
+    Argument _ -> Nothing
 
 -- | Whether the arguments are lexicographically smaller than the clause's arguments.
 decreases :: [Index] -> [Index] -> Bool
@@ -697,13 +724,20 @@ usable :: Problem -> Rule -> Substitution -> Bool
 usable problem rule substitution =
     all (`Map.member` substitutionIndices substitution) needed
         && ruleAllowed rule substitution
-        && isJust (foldM check Map.empty (ruleTypes rule))
+        && typedBindings problem (ruleTypeVariables rule) (ruleTypes rule) substitution
   where
-    equations = problemEquations problem
     needed =
         Set.fromList (ruleArguments rule)
             <> (Set.unions (map typeIndexVariables (ruleProofs rule)) `Set.intersection` ruleBinders rule)
-    flexible = Substitution Map.empty (Map.fromList [(name, TVar ("?rule." <> name)) | name <- Set.toList (ruleTypeVariables rule)])
+
+{- | Whether the bindings of dependent parameters have the parameters' types,
+with the given type variables flexible. See Note [Typed bindings].
+-}
+typedBindings :: Problem -> Set Name -> [(Name, Type)] -> Substitution -> Bool
+typedBindings problem typeVariables parameters substitution = isJust (foldM check Map.empty parameters)
+  where
+    equations = problemEquations problem
+    flexible = Substitution Map.empty (Map.fromList [(name, TVar ("?rule." <> name)) | name <- Set.toList typeVariables])
     check unifier (binder, declared) = case Map.lookup binder (substitutionIndices substitution) of
         Nothing -> Just unifier
         Just value -> case indexType problem binder unifier value of
@@ -810,17 +844,40 @@ size 2.
 states as the limit leaves, and the search is then truncated.
 -}
 
-{- | The automaton of the derivations of an equality, from the state of its
-two sides, with the number of states that it expanded and whether the limit
-of states stopped the expansion. See Note [Equality states] and Note
-[Building in rounds].
+{- Note [Goals of other types]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+A state of a type that is not an equality, as `LE ('Succ m) ('Succ n)` or
+`Vec a ('Succ n)`, has a transition for each variable of the scope with the
+type, and for each use of a component (a constructor, a function, or a
+lemma) or of the induction hypothesis whose result type is the type:
+
+  * The result type matches the state's type. A part of the result that is
+    a call, as the `plus m n` of `vappend :: Vec a m -> Vec a n -> Vec a
+    (plus m n)`, does not match a part of another form syntactically, so it
+    binds nothing then.
+  * A variable that the result does not bind gets a binding from a variable
+    of the scope whose type matches the type of an ordinary parameter. So
+    `vappend xs ys` with `xs :: Vec a k` binds `m` to `k`.
+  * Then the result type under the bindings must have the normal form of
+    the state's type, each dependent binding must have its type (Note
+    [Typed bindings]), and the type of each ordinary parameter is a child
+    state.
+
+The rendering of such a derivation is the application of each use to its
+arguments, in the order of the parameters.
 -}
-equalityAutomaton :: Limits -> Problem -> (Index, Index) -> (FTA.PlainFTA (Index, Index) Step, Int, Bool)
-equalityAutomaton limits problem root = rounds 0 Map.empty [root]
+
+{- | The automaton of the derivations of a goal, from the goal's type in
+normal form, with the number of states that it expanded and whether the
+limit of states stopped the expansion. See Note [Equality states], Note
+[Goals of other types], and Note [Building in rounds].
+-}
+goalAutomaton :: Limits -> Problem -> Type -> (FTA.PlainFTA Type Step, Int, Bool)
+goalAutomaton limits problem root = rounds 0 Map.empty [root]
   where
     equations = problemEquations problem
     rules = problemRules problem
-    bound = limitSlack limits + max (indexSize (fst root)) (indexSize (snd root))
+    bound = limitSlack limits + maximum (0 : map indexSize (typeIndices root))
     rounds depth table frontier
         | null frontier = (automaton table [], Map.size table, False)
         | Map.size table >= limitStates limits = (automaton table frontier, Map.size table, True)
@@ -843,12 +900,15 @@ equalityAutomaton limits problem root = rounds 0 Map.empty [root]
                     _ -> rounds (depth + 1) table' next
     automaton table frontier =
         either
-            (error . ("equalityAutomaton: " <>) . show)
+            (error . ("goalAutomaton: " <>) . show)
             id
             (FTA.mkFTA root (Map.toList table <> [(state, []) | state <- frontier, state `Map.notMember` table]))
     cheapest built = fst <$> listToMaybe (FTA.termsByCost derivationCost built)
     transition step children = FTA.Transition step children noConstraint
-    transitions (left, right)
+    transitions state = case equalitySides state of
+        Just sides -> equalityTransitions sides
+        Nothing -> otherTransitions state
+    equalityTransitions (left, right)
         | left == right = [transition Refl []]
         | otherwise =
             [ transition (Use (ruleSource rule) (ruleName rule) (arguments rule substitution) direction) proofs
@@ -858,7 +918,7 @@ equalityAutomaton limits problem root = rounds 0 Map.empty [root]
             ]
                 <> [ transition
                         (Rewrite left path (ruleSource rule) (ruleName rule) (arguments rule substitution) direction)
-                        (proofs <> [(left', right)])
+                        (proofs <> [equalityType left' right])
                    | (subterm, path, replace) <- subterms left
                    , rule <- rules
                    , (direction, substitution, other) <- rewritesBy problem rule subterm
@@ -867,15 +927,119 @@ equalityAutomaton limits problem root = rounds 0 Map.empty [root]
                    , left' /= left
                    , indexSize left' <= bound
                    ]
+    -- See Note [Goals of other types].
+    otherTransitions state =
+        [ transition (Use Local name [] Forward) []
+        | (name, typ) <- Map.toList (problemScope problem)
+        , normalType equations typ == state
+        ]
+            <> [ transition (Use source (componentName component) (applied component substitution) Forward) children
+               | (source, component, allowed) <- applicable
+               , substitution <- applications component state
+               , allowed substitution
+               , Just children <- [traverse (childState component substitution) [typ | Argument typ <- componentParameters component]]
+               ]
+    applicable =
+        [ (Lemma, component, const True)
+        | component <- problemComponents problem
+        , isNothing (equalitySides (componentResult component))
+        ]
+            <> [ (InductionHypothesis, component, inductionDecreases component clause)
+               | Just (Induction component clause) <- [problemInduction problem]
+               , isNothing (equalitySides (componentResult component))
+               ]
+    binders component = Set.fromList ([name | Foreach name _ <- componentParameters component] <> componentTypeVariables component)
+    applications component state =
+        [ substitution
+        | Just matched <- [matchTypeLoosely (binders component) emptySubstitution (componentResult component) state]
+        , substitution <- foldM (bindFromScope component) matched [typ | Argument typ <- componentParameters component]
+        , normalType equations (substituteType substitution (componentResult component)) == state
+        , typedBindings
+            problem
+            (Set.fromList (componentTypeVariables component))
+            [(name, typ) | Foreach name typ <- componentParameters component]
+            substitution
+        , all (`Map.member` substitutionIndices substitution) [name | Foreach name _ <- componentParameters component]
+        ]
+    -- A parameter type with a variable that has no binding takes the
+    -- bindings of each variable of the scope whose type matches it.
+    bindFromScope component substitution typ
+        | Set.null (unbound component substitution typ) = [substitution]
+        | otherwise =
+            nubOrd
+                [ bound'
+                | (_, scoped) <- Map.toList (problemScope problem)
+                , Just bound' <- [matchTypeLoosely (binders component) substitution typ (normalType equations scoped)]
+                ]
+    unbound component substitution typ =
+        Set.filter
+            (\name -> name `Map.notMember` substitutionIndices substitution && name `Map.notMember` substitutionTypes substitution)
+            (Set.intersection (binders component) (typeIndexVariables typ <> typeVariablesOf typ))
+    childState component substitution typ
+        | Set.null (unbound component substitution typ) = Just (normalType equations (substituteType substitution typ))
+        | otherwise = Nothing
+    applied component substitution =
+        [ maybe
+            Child
+            (\name -> Given (Map.findWithDefault (IVar name) name (substitutionIndices substitution)))
+            (parameterName parameter)
+        | parameter <- componentParameters component
+        ]
     arguments rule substitution =
-        [Map.findWithDefault (IVar name) name (substitutionIndices substitution) | name <- ruleArguments rule]
+        [ maybe Child (\name -> Given (Map.findWithDefault (IVar name) name (substitutionIndices substitution))) entry
+        | entry <- ruleShape rule
+        ]
     proofState substitution typ =
-        equalitySides (normalType equations (substituteType substitution typ))
+        uncurry equalityType <$> equalitySides (normalType equations (substituteType substitution typ))
+
+-- | The equality type of two index terms.
+equalityType :: Index -> Index -> Type
+equalityType left right = TCon ":~:" [TIndex left, TIndex right]
+
+-- | The type variables of a type.
+typeVariablesOf :: Type -> Set Name
+typeVariablesOf typ = case typ of
+    TCon _ arguments -> Set.unions (map typeVariablesOf arguments)
+    TVar variable -> Set.singleton variable
+    TIndex _ -> Set.empty
+
+{- | Match a pattern type against a type, as 'matchType' does, except that a
+call in the pattern that does not match binds nothing. The caller checks the
+normal form of the instance. See Note [Goals of other types].
+-}
+matchTypeLoosely :: Set Name -> Substitution -> Type -> Type -> Maybe Substitution
+matchTypeLoosely variables substitution pattern typ = case (pattern, typ) of
+    (TVar variable, _)
+        | variable `Set.member` variables -> case Map.lookup variable (substitutionTypes substitution) of
+            Nothing -> Just substitution{substitutionTypes = Map.insert variable typ (substitutionTypes substitution)}
+            Just bound
+                | bound == typ -> Just substitution
+                | otherwise -> Nothing
+    (TCon constructor arguments, TCon constructor' arguments')
+        | constructor == constructor' && length arguments == length arguments' ->
+            foldM
+                (\current (argument, argument') -> matchTypeLoosely variables current argument argument')
+                substitution
+                (zip arguments arguments')
+    (TIndex index, TIndex index') -> matchIndexLoosely index index' substitution
+    _
+        | pattern == typ -> Just substitution
+        | otherwise -> Nothing
+  where
+    matchIndexLoosely index index' current = case (index, index') of
+        (IVar variable, _)
+            | variable `Set.member` variables -> matchIndex variables current index index'
+        (ICon constructor children, ICon constructor' children')
+            | constructor == constructor' && length children == length children' ->
+                foldM (\here (child, child') -> matchIndexLoosely child child' here) current (zip children children')
+        (ICall _ _, _) -> Just (fromMaybe current (matchIndex variables current index index'))
+        _
+            | index == index' -> Just current
+            | otherwise -> Nothing
 
 {- | A search: the derivations of the goal, smallest first, up to
 'limitCostSlack' steps more than the smallest, the number of expanded
-states, and whether 'limitStates' stopped the construction. A goal that is
-not an equality has no derivations.
+states, and whether 'limitStates' stopped the construction.
 -}
 data Search = Search
     { searchDerivations :: [Derivation]
@@ -883,16 +1047,16 @@ data Search = Search
     , searchTruncated :: !Bool
     }
 
--- | Search for the derivations of an equality goal. See Note [Equality states].
+{- | Search for the derivations of a goal. See Note [Equality states] and
+Note [Goals of other types].
+-}
 search :: Limits -> Problem -> Search
-search limits problem = case equalitySides (normalType (problemEquations problem) (problemGoal problem)) of
-    Nothing -> Search [] 0 False
-    Just root ->
-        let (automaton, states, truncated) = equalityAutomaton limits problem root
-            listed = case FTA.termsByCost derivationCost automaton of
-                [] -> []
-                (best, _) : _ -> map (expandDerivation . snd) (FTA.termsByCostUpTo (best + limitCostSlack limits) derivationCost automaton)
-         in Search listed states truncated
+search limits problem =
+    let (automaton, states, truncated) = goalAutomaton limits problem (normalType (problemEquations problem) (problemGoal problem))
+        listed = case FTA.termsByCost derivationCost automaton of
+            [] -> []
+            (best, _) : _ -> map (expandDerivation . snd) (FTA.termsByCostUpTo (best + limitCostSlack limits) derivationCost automaton)
+     in Search listed states truncated
 
 {- | A derivation with each 'Rewrite' as a Trans of the use inside a chain of
 Cong steps to its subterm, and the rest of the proof. A rewrite whose rest is
@@ -923,7 +1087,7 @@ derivationCost step costs = case step of
     Refl -> 0
     _ -> 1 + sum costs
 
--- | The derivations of an equality goal, smallest first, as a lazy list.
+-- | The derivations of a goal, smallest first, as a lazy list.
 derivations :: Limits -> Problem -> [Derivation]
 derivations limits = searchDerivations . search limits
 
@@ -944,26 +1108,34 @@ scope, and not trans, sym, or cong. Each use appears once.
 -- | A derivation as a Haskell expression. See Note [Writing candidates].
 renderDerivation :: Derivation -> Text
 renderDerivation derivation = case derivation of
-    Node (Use _ name arguments Forward) proofs -> application name arguments proofs
+    Node (Use _ name arguments Forward) children -> application name arguments children
     _ -> chain (uses' derivation)
   where
     chain scrutinees = case scrutinees of
         [] -> "Refl"
         scrutinee : rest -> "case " <> scrutinee <> " of Refl -> " <> chain rest
-    uses' = nubOrd . map (\(name, arguments, proofs) -> application name arguments proofs) . derivationUses
-    application name arguments proofs =
-        Text.unwords (name : map (renderIndexAt 11) arguments <> map (parenthesize . renderDerivation) proofs)
-    parenthesize text = "(" <> text <> ")"
+    uses' = nubOrd . map (\(name, arguments, children) -> application name arguments children) . derivationUses
+    -- The arguments in the order of the parameters: an index term, or the
+    -- next child.
+    application name arguments children = Text.unwords (name : fill arguments children)
+    fill arguments children = case (arguments, children) of
+        (Given index : rest, _) -> renderIndexAt 11 index : fill rest children
+        (Child : rest, child : children') -> atomic (renderDerivation child) : fill rest children'
+        (Child : rest, []) -> fill rest []
+        ([], _) -> map (atomic . renderDerivation) children
+    atomic text
+        | Text.any (== ' ') text = "(" <> text <> ")"
+        | otherwise = text
 
-{- | The uses of equations in a derivation, outside the proofs of their
-parameters: the name, the dependent arguments, and the proofs.
+{- | The uses in a derivation, outside the arguments of their ordinary
+parameters: the name, the arguments, and the children.
 -}
-derivationUses :: Derivation -> [(Name, [Index], [Derivation])]
+derivationUses :: Derivation -> [(Name, [Argument], [Derivation])]
 derivationUses (Node step children) = case step of
     Use _ name arguments _ -> [(name, arguments, children)]
     _ -> concatMap derivationUses children
 
-{- | The candidates of an equality goal, smallest first: each derivation as a
+{- | The candidates of a goal, smallest first: each derivation as a
 Haskell expression, once. A derivation whose uses include all the uses of an
 earlier candidate is left out, because the earlier candidate proves the goal
 with fewer equations. The candidates come from the first
