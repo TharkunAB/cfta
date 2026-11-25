@@ -396,20 +396,22 @@ indexSize index = case index of
     ICon _ arguments -> 1 + sum (map indexSize arguments)
     ICall _ arguments -> 1 + sum (map indexSize arguments)
 
-{- | Each subterm of an index term with a function that replaces it. The
-first is the term itself.
+{- | Each subterm of an index term with its path (the argument positions
+from the root) and a function that replaces it. The first is the term
+itself.
 -}
-subterms :: Index -> [(Index, Index -> Index)]
+subterms :: Index -> [(Index, [Int], Index -> Index)]
 subterms index =
-    (index, id) : case index of
+    (index, [], id) : case index of
         IVar _ -> []
         ICon constructor arguments -> inside (ICon constructor) arguments
         ICall function arguments -> inside (ICall function) arguments
   where
     inside rebuild arguments =
-        [ (subterm, \replacement -> rebuild (before <> [replace replacement] <> after))
-        | (before, argument : after) <- [splitAt position arguments | position <- [0 .. length arguments - 1]]
-        , (subterm, replace) <- subterms argument
+        [ (subterm, position : path, \replacement -> rebuild (before <> [replace replacement] <> after))
+        | position <- [0 .. length arguments - 1]
+        , (before, argument : after) <- [splitAt position arguments]
+        , (subterm, path, replace) <- subterms argument
         ]
 
 -- Proof search for equality goals
@@ -493,6 +495,13 @@ data Step
       side differs. A child for each position proves the two arguments equal.
       -}
       Cong !Index ![Int]
+    | {- | A step of the automaton: the left side, the path of a subterm, and a
+      use of an equation at the subterm, as for 'Use'. The children are the
+      proofs of the use's ordinary parameters, then the proof from the
+      rewritten left side to the right side. 'search' gives each one as a
+      Trans of a Cong chain and the rest. See Note [Equality states].
+      -}
+      Rewrite !Index ![Int] !Source !Name ![Index] !Direction
     deriving (Eq, Ord, Show)
 
 {- | A derivation: a term of the automaton. 'renderDerivation' writes one as
@@ -509,13 +518,17 @@ transition Refl. Another state has these transitions:
   * Use: a lemma, a hypothesis, or the induction hypothesis whose conclusion
     matches the two sides, forward or backward. A backward use is sym of
     the forward use, so sym stands only at the leaves.
-  * Trans: a child for the left side and a middle term, and a child for the
-    middle term and the right side. A middle term is a rewrite of a side: a
-    subterm of a side replaced by the other side of an equation that
-    matches it, in normal form. So the middle terms come from the equations
-    and do not come from a guess.
-  * Cong: the two sides have one head (a constructor or a stuck call), and
-    a child for each argument where they differ.
+  * Rewrite: a use of an equation at a subterm of the left side, forward or
+    backward, and a child for the rewritten left side, in normal form, and
+    the same right side.
+
+An equational proof is a chain of such steps from the left side to the right
+side (Birkhoff's completeness of equational logic), so the left side alone
+moves. A step at a subterm stands for a Cong around the use, and the chain
+for a Trans of the steps. The states are the terms that the steps reach,
+each with the one right side, so their number grows with the terms and not
+with the pairs of terms. A proof of an ordinary parameter of a use has its
+own right side.
 
 The search starts at the goal and adds the states that the transitions
 name, breadth first, up to 'limitStates'. A state past the limit has no
@@ -638,14 +651,15 @@ usesAt problem rule (left, right) =
             | all (`Map.member` substitutionIndices first) (indexVariables otherPattern `Set.intersection` binders) -> [first]
             | otherwise -> maybe [] pure (matchIndex binders first otherPattern otherTerm)
 
-{- | The rewrites of an index term by a rule, in normal form: the other side
-of each use whose side matches the term. A side that is a bare variable does
-not match. See Note [Rewrites from a variable].
+{- | The rewrites of an index term by a rule: the direction, the bindings,
+and the other side in normal form, for each use whose side matches the term.
+A side that is a bare variable does not match. See Note [Rewrites from a
+variable].
 -}
-rewritesBy :: Problem -> Rule -> Index -> [Index]
+rewritesBy :: Problem -> Rule -> Index -> [(Direction, Substitution, Index)]
 rewritesBy problem rule term =
-    [ instantiated problem other substitution
-    | (side, other) <- [(ruleLeft rule, ruleRight rule), (ruleRight rule, ruleLeft rule)]
+    [ (direction, substitution, instantiated problem other substitution)
+    | (direction, side, other) <- [(Forward, ruleLeft rule, ruleRight rule), (Backward, ruleRight rule, ruleLeft rule)]
     , not (bareVariable side)
     , Just substitution <- [matchIndex (ruleBinders rule) emptySubstitution side term]
     , all (`Map.member` substitutionIndices substitution) (indexVariables other `Set.intersection` ruleBinders rule)
@@ -659,7 +673,7 @@ rewritesBy problem rule term =
 
 {- Note [Rewrites from a variable]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-The middle term of a Trans is a rewrite of a side of the goal. A side of an
+A Rewrite step rewrites a subterm of the left side. A side of an
 equation that is a bare variable, as the right side `m` of
 `plusZero :: foreach (m :: Nat) -> plus m 'Zero :~: m`, matches each subterm
 of its type. A rewrite from it makes each subterm `t` into `plus t 'Zero`:
@@ -784,10 +798,11 @@ states that the last round named and that have no transitions yet. After a
 round, the automaton has the expanded states and the frontier with no
 transitions, and its cheapest derivation of the goal has a cost.
 
-A derivation of size s has a depth of at most s, and its states are at
-most s - 1 transitions from the goal. So after d rounds the automaton has
-each derivation of size d or less. When the cheapest derivation costs d or
-less, no derivation is smaller, and the construction stops. Without the
+A derivation of cost c has a depth of at most c + 1, because only its Refl
+costs nothing, and its states are at most c transitions from the goal. So
+after d rounds the automaton has each derivation of cost d - 1 or less. When
+the cheapest derivation costs d - 1 or less, no derivation is cheaper, and
+the construction stops. Without the
 stop, the step case of plusAssoc expanded 1884 states for a derivation of
 size 2.
 
@@ -824,7 +839,7 @@ equalityAutomaton limits problem root = rounds 0 Map.empty [root]
                                ]
                 built = automaton table' next
              in case cheapest built of
-                    Just cost | cost <= depth + 1 -> (built, Map.size table', False)
+                    Just cost | cost <= depth -> (built, Map.size table', False)
                     _ -> rounds (depth + 1) table' next
     automaton table frontier =
         either
@@ -841,33 +856,21 @@ equalityAutomaton limits problem root = rounds 0 Map.empty [root]
             , (direction, substitution) <- usesAt problem rule (left, right)
             , Just proofs <- [traverse (proofState substitution) (ruleProofs rule)]
             ]
-                <> [transition Trans [(left, middle), (middle, right)] | middle <- middles left right]
-                <> [ transition (Cong left positions) [(arguments' !! position, others !! position) | position <- positions]
-                   | Just (arguments', others) <- [sameHead left right]
-                   , let positions = [position | (position, argument, other) <- zip3 [0 ..] arguments' others, argument /= other]
+                <> [ transition
+                        (Rewrite left path (ruleSource rule) (ruleName rule) (arguments rule substitution) direction)
+                        (proofs <> [(left', right)])
+                   | (subterm, path, replace) <- subterms left
+                   , rule <- rules
+                   , (direction, substitution, other) <- rewritesBy problem rule subterm
+                   , Just proofs <- [traverse (proofState substitution) (ruleProofs rule)]
+                   , let left' = normalForm equations (replace other)
+                   , left' /= left
+                   , indexSize left' <= bound
                    ]
     arguments rule substitution =
         [Map.findWithDefault (IVar name) name (substitutionIndices substitution) | name <- ruleArguments rule]
     proofState substitution typ =
         equalitySides (normalType equations (substituteType substitution typ))
-    middles left right =
-        Set.toList . Set.fromList $
-            [ middle
-            | side <- [left, right]
-            , (subterm, replace) <- subterms side
-            , rule <- rules
-            , other <- rewritesBy problem rule subterm
-            , let middle = normalForm equations (replace other)
-            , middle /= left
-            , middle /= right
-            , indexSize middle <= bound
-            ]
-    sameHead left right = case (left, right) of
-        (ICon constructor arguments', ICon constructor' others)
-            | constructor == constructor' && length arguments' == length others -> Just (arguments', others)
-        (ICall function arguments', ICall function' others)
-            | function == function' && length arguments' == length others -> Just (arguments', others)
-        _ -> Nothing
 
 {- | A search: the derivations of the goal, smallest first, up to
 'limitCostSlack' steps more than the smallest, the number of expanded
@@ -888,12 +891,37 @@ search limits problem = case equalitySides (normalType (problemEquations problem
         let (automaton, states, truncated) = equalityAutomaton limits problem root
             listed = case FTA.termsByCost derivationCost automaton of
                 [] -> []
-                (best, _) : _ -> map snd (FTA.termsByCostUpTo (best + limitCostSlack limits) derivationCost automaton)
+                (best, _) : _ -> map (expandDerivation . snd) (FTA.termsByCostUpTo (best + limitCostSlack limits) derivationCost automaton)
          in Search listed states truncated
 
--- | The cost of a derivation: its size.
+{- | A derivation with each 'Rewrite' as a Trans of the use inside a chain of
+Cong steps to its subterm, and the rest of the proof. A rewrite whose rest is
+Refl is the chain alone.
+-}
+expandDerivation :: Derivation -> Derivation
+expandDerivation (Node step children) = case step of
+    Rewrite left path source name arguments direction ->
+        let (proofs, rest) = splitAt (length children - 1) children
+            used = Node (Use source name arguments direction) (map expandDerivation proofs)
+            chained = congAlong left path used
+         in case map expandDerivation rest of
+                [Node Refl []] -> chained
+                rest' -> Node Trans (chained : rest')
+    _ -> Node step (map expandDerivation children)
+  where
+    congAlong term path used = case (path, term) of
+        ([], _) -> used
+        (position : path', ICon _ arguments) -> Node (Cong term [position]) [congAlong (arguments !! position) path' used]
+        (position : path', ICall _ arguments) -> Node (Cong term [position]) [congAlong (arguments !! position) path' used]
+        _ -> used
+
+{- | The cost of a derivation: its number of steps. Refl costs nothing, so
+that a chain of uses that ends in Refl costs its uses.
+-}
 derivationCost :: Step -> [Int] -> Int
-derivationCost _ costs = 1 + sum costs
+derivationCost step costs = case step of
+    Refl -> 0
+    _ -> 1 + sum costs
 
 -- | The derivations of an equality goal, smallest first, as a lazy list.
 derivations :: Limits -> Problem -> [Derivation]
