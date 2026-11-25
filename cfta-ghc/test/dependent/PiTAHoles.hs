@@ -95,3 +95,28 @@ minSizeSelf' m = minSizeSelf m
 
 minSizeUp :: foreach (m :: Nat) -> minSize m m :~: m
 minSizeUp m = case minSizeSelf (Succ m) of Refl -> Refl
+
+-- A unit type: the constructor and the calls of the cycle are the fits.
+data Token = Token
+
+-- A call that would loop through a definition that grows the argument of
+-- its call of the hole's definition in another clause: tokenGrow p is not a
+-- fit of tokenAt (Succ p) = _.
+tokenAt :: Nat -> Token
+tokenAt Zero = Token
+tokenAt (Succ p) = _
+
+tokenGrow :: Nat -> Nat -> Token
+tokenGrow y Zero = tokenAt y
+tokenGrow y (Succ n) = tokenGrow (Succ y) n
+
+-- A call that would loop through a definition whose call of the hole's
+-- definition passes a variable of a case on its parameter, which is not
+-- smaller than the parameter: tokenSame x is not a fit of tokenTwo x (Succ n) = _.
+tokenTwo :: Nat -> Nat -> Token
+tokenTwo _ Zero = Token
+tokenTwo x (Succ n) = _
+
+tokenSame :: Nat -> Token
+tokenSame k = case k of
+    j -> tokenTwo j (Succ Zero)
