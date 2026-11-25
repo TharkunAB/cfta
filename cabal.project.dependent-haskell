@@ -1,0 +1,45 @@
+-- Build the packages with the Dependent Haskell fork of GHC.
+-- The fork is the dependent-haskell branch of https://github.com/Tritlo/ghc.
+-- Its retained compiler is _build/current, and each wave updates it.
+--
+--   cabal build all --project-file=cabal.project.dependent-haskell
+--
+-- The fork reports GHC 10.1 with base 4.23. The upper bounds of the
+-- packages here and on Hackage stop at GHC 9.14, so allow-newer lifts the
+-- bounds on the boot packages.
+--
+-- Some Hackage packages do not compile with GHC 10.1 (for example, base
+-- 4.23 does not export GHC.Num.BigNat, which hashable imports). The
+-- head.hackage overlay has patched versions of these packages for GHC
+-- prereleases: https://gitlab.haskell.org/ghc/head.hackage. A patched
+-- version masks the Hackage tarball of the same version; Hackage keeps the
+-- other versions. Run
+-- `cabal update --project-file=cabal.project.dependent-haskell` once to get
+-- its index.
+
+import: cabal.project
+
+with-compiler: /home/tritlo/Code/ghc/_build/current/source/_build/stage1/bin/ghc
+
+repository head.hackage.ghc.haskell.org
+  url: https://ghc.gitlab.haskell.org/head.hackage/
+  secure: True
+  key-threshold: 3
+  root-keys:
+    f76d08be13e9a61a377a85e2fb63f4c5435d40f8feb3e12eb05905edb8cdea89
+    26021a13b401500c8eb2761ca95c61f2d625bfef951b939a8124ed12ecf07329
+    7541f32a4ccca4f97aea3b22f5e593ba2c0267546016b992dfadcd2fe944e55d
+
+active-repositories: hackage.haskell.org, head.hackage.ghc.haskell.org:merge
+
+allow-newer:
+  base,
+  ghc,
+  ghc-boot,
+  ghc-boot-th,
+  ghc-prim,
+  template-haskell,
+
+-- Every module of GHC 10.1 imports GHC.Essentials from base, and
+-- data-default-class 0.2 does not depend on base.
+constraints: data-default-class <0.2
