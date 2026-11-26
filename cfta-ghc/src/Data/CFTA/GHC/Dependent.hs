@@ -126,7 +126,8 @@ import GHC.Tc.Types.Constraint (
  )
 import GHC.Tc.Types.CtLoc (ctLocEnv, ctl_bndrs, ctl_ctxt)
 import GHC.Tc.Types.ErrCtxt (HsCtxt (ExprCtxt, MatchInCtxt))
-import GHC.Tc.Utils.Env (tcExtendIdEnv, tcLookup)
+import GHC.Tc.Types.Origin (SkolemInfoAnon (SigSkol))
+import GHC.Tc.Utils.Env (tcExtendIdEnv, tcExtendNameTyVarEnv, tcLookup)
 import GHC.Tc.Utils.Monad (
     TcM,
     captureConstraints,
@@ -570,6 +571,7 @@ rejection hole function locals goal source = do
         -- term variable of a given can be a local variable with another name
         -- (n2 for n), and the local variable is the one in scope.
         scope = nubBy ((==) `on` idName) ([term | term <- terms, idName term `notElem` map idName locals] <> reverse locals)
+        scoped = [pair | implication <- th_implics hole, SigSkol _ _ pairs <- [ic_info implication], pair <- pairs]
         -- The local environment of the hole: its location, the names of its
         -- local variables and of the variables of the patterns (the innermost
         -- last, so that it shadows an outer one of its name, as the foreach
@@ -589,7 +591,10 @@ rejection hole function locals goal source = do
                 ambient <- getLocalRdrEnv
                 let names = minusLocalRdrEnvList ambient (map getOccName (maybeToList function))
                 setCtLocM (hole_loc hole') . setLocalRdrEnv (extendLocalRdrEnvList names (map idName (reverse locals))) $
-                    tcExtendIdEnv scope (tcExtendLexicalGivens givens action)
+                    -- The type variables of the signatures around the hole
+                    -- are in scope, as ScopedTypeVariables has them, so
+                    -- that a type application can name them (@(extU r1)).
+                    tcExtendNameTyVarEnv scoped (tcExtendIdEnv scope (tcExtendLexicalGivens givens action))
     environment <- getTopEnv
     parsed <- liftIO (try (runHsc environment (hscParseExpr (Text.unpack source))))
     case parsed of
