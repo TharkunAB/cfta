@@ -533,13 +533,13 @@ The 33 misses:
   definition (`renameCompEq`, `renameSubst`, `subSub`, `subSubW`, and the
   `ULam` and `UApp` clauses of `congRename` and `congSubst`): the
   definition's type does not translate, so it has no induction hypothesis.
-* Calls of lemmas with type arguments that GHC does not infer, as
+* The book's proof calls a lemma with type arguments, as
   `membershipRoundTrip @p @d r` (`substitution`, `substCommute`,
   `substSingleAsCons`, `commuteAt`, `extsSeqAt`, `extsRenSeqAt`,
   `witnessRoundTrip`, and the `There` clause of `membershipRoundTrip`).
-* Matches that the search does not make: on the result of a lemma with an
-  existential field (`anyRoundTrip`, `toFromDoubleOne`, `uniqueNormalForm`),
-  and on an equality field (the `Here` clause of `membershipRoundTrip`).
+* The book's proof matches on the result of a lemma with an existential
+  field (`anyRoundTrip`, `toFromDoubleOne`, `uniqueNormalForm`), or on an
+  equality field (the `Here` clause of `membershipRoundTrip`).
 * `foldrTimesSeed` and `foldrTimesAppend`: the book's proofs are terms of
   `cong (times x)` and `timesAssoc`, as for `foldrPlusSeed`, but the search
   ends after two states. The cause is not known.
