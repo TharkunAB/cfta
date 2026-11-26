@@ -30,7 +30,7 @@ of the queue have work. A hole that does not end in 1800 s of wall-clock time
 with 1 when a hole is stalled after them or GHC does not report it.
 
 With PITA_DEBUG=1, the plugin prints each hole's problem, and each result
-keeps the plugin's lines ("debug"). PITA_NAMES (separated by ",") selects
+keeps the plugin's lines and the problems ("debug"). PITA_NAMES (separated by ",") selects
 the definitions to evaluate.
 """
 
@@ -251,7 +251,7 @@ def run_hole(task):
         "original": any(normal(f) == normal(body) for f in pita_fits(fits)),
     }
     if DEBUG:
-        result["debug"] = [l for l in messages.split("\n") if l.startswith("PiTA:")]
+        result["debug"] = [l for l in messages.split("\n") if l.startswith(("PiTA:", "Problem {"))]
     if status != "ran":
         result["messages"] = messages[-3000:]
     print(json.dumps({k: result[k] for k in ("module", "name", "patterns", "status")} | {"fits": fits[:2]}), flush=True)
