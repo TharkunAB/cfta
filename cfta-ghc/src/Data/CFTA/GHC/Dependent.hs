@@ -91,7 +91,7 @@ import GHC.Hs (
     HsConDetails (InfixCon, PrefixCon),
     HsExpr (HsApp, HsAppType, HsCase, HsPar, HsVar),
     HsGroup (hs_valds),
-    HsMatchContext (FunRhs, mc_fun),
+    HsMatchContext (CaseAlt, FunRhs, mc_fun),
     HsValBinds,
     LHsExpr,
     LPat,
@@ -125,7 +125,7 @@ import GHC.Tc.Types.Constraint (
     mkNonCanonical,
  )
 import GHC.Tc.Types.CtLoc (ctLocEnv, ctl_bndrs, ctl_ctxt)
-import GHC.Tc.Types.ErrCtxt (HsCtxt (MatchInCtxt))
+import GHC.Tc.Types.ErrCtxt (HsCtxt (ExprCtxt, MatchInCtxt))
 import GHC.Tc.Utils.Env (tcExtendIdEnv, tcLookup)
 import GHC.Tc.Utils.Monad (
     TcM,
@@ -177,7 +177,16 @@ import GHC.Types.SrcLoc (RealSrcSpan, getLoc, srcSpanToRealSrcSpan, unLoc)
 import GHC.Types.TyThing (TyThing (AConLike, AnId))
 import GHC.Types.Unique (Uniquable, getKey, getUnique)
 import GHC.Types.Unique.Set (nonDetEltsUniqSet)
-import GHC.Types.Var (Var, VarBndr (Bndr), binderVar, isCoVar, isId, isVisibleForAllTyFlag, isVisibleFunArg, varType)
+import GHC.Types.Var (
+    Var,
+    VarBndr (Bndr),
+    binderVar,
+    isCoVar,
+    isId,
+    isVisibleForAllTyFlag,
+    isVisibleFunArg,
+    varType,
+ )
 import GHC.Utils.Error (formatBulleted)
 import GHC.Utils.Outputable (
     PprStyle (PprDump),
@@ -318,6 +327,7 @@ proofs options candidates hole = case th_hole hole of
                     , contextTopLevel = topLevel
                     , contextMutual = [(name, typ, sites) | (name, typ) <- typed, Just sites <- [lookup name mutual]]
                     , contextLambda = []
+                    , contextMatches = Map.fromList (caseRefinements (ctl_ctxt environment))
                     }
             problem = holeProblem context
             -- See Note [Lambda goals].
@@ -654,7 +664,9 @@ Note [Tidied holes]), the givens of the hole's implications (see Note
 among the local variables, the definitions that call the hole's
 definition, with their types and their calls of it (see Note [Mutual
 recursion] in Data.CFTA.Gen.Synthesis.Dependent), and the binders of a
-lambda around the fits (see Note [Lambda goals]).
+lambda around the fits (see Note [Lambda goals]), and the values of the
+clause's variables from the enclosing case alternatives (see Note [Retained
+matches]).
 -}
 data Context = Context
     { contextGoal :: Type
@@ -666,6 +678,7 @@ data Context = Context
     , contextTopLevel :: [Text]
     , contextMutual :: [(Text, Type, [[Maybe (Int, Bool)]])]
     , contextLambda :: [Text]
+    , contextMatches :: Map.Map Text Index
     }
 
 {- Note [Tidied holes]
@@ -921,8 +934,13 @@ holeProblem context = do
             -- one has them as rigid variables.
             typ <- lookup name (contextGlobals context) <|> lookup name (contextLocals context)
             component <- componentOf name typ
-            -- The binders of a lambda are arguments after the patterns.
-            arguments <- (<> map IVar (contextLambda context)) <$> traverse patternIndex patterns
+            -- The binders of a lambda are arguments after the patterns. A
+            -- variable of a retained match has the pattern of its case
+            -- alternative (see Note [Retained matches]), and the arguments
+            -- get the givens.
+            arguments <-
+                map (givenIndex . Dependent.substituteIndex (contextMatches context)) . (<> map IVar (contextLambda context))
+                    <$> traverse patternIndex patterns
             guard (length arguments == length (componentParameters component))
             pure
                 ( Induction
@@ -961,6 +979,9 @@ holeProblem context = do
         _ -> False
     named variable = Map.findWithDefault (nameOf variable) (getKey (getUnique variable)) (contextNames context)
     given = substituteGivens named (map fst (contextLocals context)) (contextGivens context)
+    givenIndex index = case given (Dependent.TIndex index) of
+        Dependent.TIndex index' -> index'
+        _ -> index
     isIndex argument = case argument of
         Dependent.TIndex _ -> True
         _ -> False
@@ -1305,6 +1326,48 @@ variablesOf typ = case typ of
     FunTy{ft_arg = argument, ft_res = result} -> variablesOf argument <> variablesOf result
     CastTy inner _ -> variablesOf inner
     _ -> []
+
+{- Note [Retained matches]
+~~~~~~~~~~~~~~~~~~~~~~~~~~
+The fork can write the clauses of a definition with foreach arguments as one
+clause with a case on each such argument (tryDesugarNestedRetainedMatches in
+GHC.Tc.Gen.Match, entry 10 of pita-notes.md):
+
+    congRename eq (UApp l r) = _    is    congRename eq t = case t of UApp l r -> _
+
+The hole's context then has the clause congRename eq t, the case
+expression, and its alternative UApp l r. The induction hypothesis needs
+the arguments of the source clause: congRename eq l is a recursive call on
+a smaller argument only for the argument UApp l r. So the plugin pairs each
+case alternative with one pattern between the hole and its clause with the
+case expression around it, and when the scrutinee is a variable, the
+variable has the alternative's pattern in the clause's arguments.
+-}
+
+{- | The values of the variables of the case expressions around a hole: each
+scrutinee that is a variable, with the pattern of the alternative that holds
+the hole, from the innermost context out. See Note [Retained matches].
+-}
+caseRefinements :: [HsCtxt] -> [(Text, Index)]
+caseRefinements contexts = case contexts of
+    MatchInCtxt match : rest
+        | CaseAlt <- m_ctxt match
+        , [pattern] <- unLoc (m_pats match)
+        , ExprCtxt (HsCase _ scrutinee _) : rest' <- dropWhile (not . isExpression) rest
+        , Just variable <- variableOf (unLoc scrutinee)
+        , Just value <- patternIndex pattern ->
+            (variable, value) : caseRefinements rest'
+        | FunRhs{} <- m_ctxt match -> []
+    _ : rest -> caseRefinements rest
+    [] -> []
+  where
+    isExpression context = case context of
+        ExprCtxt _ -> True
+        _ -> False
+    variableOf expression = case expression of
+        HsVar _ occurrence -> Just (nameOf (unLocWithUserRdr occurrence))
+        HsPar _ inner -> variableOf (unLoc inner)
+        _ -> Nothing
 
 -- | A pattern of an equation of a family.
 patternOf :: Type -> Maybe Pattern

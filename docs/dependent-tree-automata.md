@@ -465,7 +465,7 @@ has, as a negation, keeps its fits.
 | scope and hypotheses | the local variables of the hole (`ctl_bndrs` of the hole's location): a variable of an equality type is a hypothesis, and another variable is in the scope. A dependent function type is a type constructor `foreach` with its binder, the binder's type, and the body, so that a variable of such a type is in the scope and is a component too. A variable of a variable pattern on a `foreach` argument is not in the binder stack, and the goal has a copy of it: the plugin finds it by its name. The binder stack can also hold the top-level definitions of the module, with their polymorphic types (seen on `7fd0ca5ce2`). Such a type does not translate, and the definition is a component, from GHC's candidates. At a hole whose type is a type variable, GHC gives only the local variables (entry 13), and the plugin adds the global names of the module's scope. Another local variable whose type does not translate, as a hypothesis `gf :: foreach (x :: a) -> g (f x) :~: x` or a function `g :: foreach (x :: a) -> b x -> c x`, is a component with the hole's names, whatever its result |
 | givens | the equalities of a match on evidence (`m ~ 'Succ m1` for `leAntisym (SleS p) (SleS q) = _`), and of the context of a constructor (`lookupEnv e x ~ 'MkClos m d`, of the class `~`), unified, and substituted in the goal and in the types of the local variables. A call has one value: two givens with equal calls unify their other sides |
 | components | GHC's candidates of the hole whose types translate and whose results are an equality, have the type constructor of the goal, or are a data type with no constructors (`Void`). Not components: the local variables, the definition that holds the hole, the definitions of the module that use it (from the module's definitions and uses, `tcg_dus`), because a fit that uses one can loop (such a definition can be a recursive call through its body instead, see above), and equalities between two variables from equalities only (`Refl`, `sym`, `trans`), because the search has these steps itself |
-| induction | the definition that holds the hole and the patterns of its clause. GHC 10.1 keeps the renamed `Match` of the clause in the error context of the hole's location (`MatchInCtxt`), so the plugin needs no source lookup. A wildcard is the variable `_`, as the hole's type names the binder of a wildcard on a `foreach` argument. The other definitions of the hole's cycle, with their calls of the hole's definition from the renamed source of the module (`keepRenamedSource`), are recursive calls through their bodies |
+| induction | the definition that holds the hole and the patterns of its clause. When the fork writes the clauses as one clause with a case on each `foreach` argument (entry 10), the case alternatives around the hole give the arguments of the source clause, as `UApp l r` for `congRename eq t` with `case t of UApp l r -> _`. GHC 10.1 keeps the renamed `Match` of the clause in the error context of the hole's location (`MatchInCtxt`), so the plugin needs no source lookup. A wildcard is the variable `_`, as the hole's type names the binder of a wildcard on a `foreach` argument. The other definitions of the hole's cycle, with their calls of the hole's definition from the renamed source of the module (`keepRenamedSource`), are recursive calls through their bodies |
 
 The plugin is in an `OPTIONS_GHC` pragma of the module with the holes.
 Since `85e78c2779` (Wave 12), a plugin does not change which modules
@@ -514,13 +514,15 @@ evaluation uses HaskLib and `examples/open-evaluation` of `85e78c2779`. On
 `945ea7a737` (Wave 16), GHC reports every hole. With the plugin at
 `0ca087776`, 257 holes got a fit that GHC accepts, and 185 of these fits
 were the book's own proof. Lambda goals (see [The GHC host](#the-ghc-host))
-add the fit `lengthReverse` of `lengthReverseLaw = _`, the book's proof, and
-change no other hole:
+add the fit `lengthReverse` of `lengthReverseLaw = _`, the book's proof.
+Retained matches (see [The GHC host](#the-ghc-host)) add the `UApp` clauses
+of `congRename` and `congSubst`, as `case congRename eq l of Refl -> case
+congRename eq r of Refl -> Refl`:
 
 | part | holes | fits | the book's proof |
 | --- | --- | --- | --- |
 | 1 | 168 | 158 | 115 |
-| 2 | 109 | 89 | 61 |
+| 2 | 109 | 91 | 61 |
 | 3 | 14 | 11 | 10 |
 
 `cfta-ghc/test/dependent/evaluate.sh` is the evaluation (see [Building on
@@ -537,14 +539,14 @@ chapters of Part 2 that GHC reported on `7fd0ca5ce2`. BigStep,
 Substitution, and Part 3 were a held-out test until Wave 12: of the 248
 holes, with the plugin at `48dc9fce3`, before the changes since then,
 BigStep got 10 of 12, Substitution 11 of 23, and Part 3 10 of 14. Of the
-291 holes, they now get 12 of 12, 13 of 30, and 11 of 14.
+291 holes, they now get 12 of 12, 15 of 30, and 11 of 14.
 
-The 33 misses:
+The 31 misses:
 
 * Hypotheses of a dependent function type as parameters of the hole's
   definition (`renameCompEq`, `renameSubst`, `subSub`, `subSubW`, and the
-  `ULam` and `UApp` clauses of `congRename` and `congSubst`): the
-  definition's type does not translate, so it has no induction hypothesis.
+  `ULam` clauses of `congRename` and `congSubst`): the recursive call needs
+  type arguments that GHC does not infer (`@(extU r1)`).
 * The book's proof calls a lemma with type arguments, as
   `membershipRoundTrip @p @d r` (`substitution`, `substCommute`,
   `substSingleAsCons`, `commuteAt`, `extsSeqAt`, `extsRenSeqAt`,
@@ -597,11 +599,12 @@ toFrom) = _`, whose fields have such types.
 | signature | holes | fits | the library's proof |
 | --- | --- | --- | --- |
 | mentions `:~:` | 156 | 153 | 141 |
-| mentions `foreach`, not `:~:` | 48 | 35 | 28 |
+| mentions `foreach`, not `:~:` | 48 | 34 | 28 |
 | other | 180 | 160 | 117 |
 
-One hole, `zipVec (VCons x xs) (VCons y ys) = _`, reaches the limit of
-120 s of CPU time.
+Two holes reach the limit of 120 s of CPU time: `zipVec (VCons x xs)
+(VCons y ys) = _`, and `decLE (Succ m) (Succ n) = _` since retained
+matches give it the induction hypothesis on both arguments.
 
 Not yet done:
 
