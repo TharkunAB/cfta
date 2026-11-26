@@ -131,6 +131,7 @@ import GHC.Tc.Utils.Monad (
     TcM,
     captureConstraints,
     getGblEnv,
+    getGlobalRdrEnv,
     getLocalRdrEnv,
     getTcLevel,
     getTopEnv,
@@ -158,7 +159,7 @@ import GHC.Types.Error (
  )
 import GHC.Types.Id (Id, idName, idType, setIdName)
 import GHC.Types.Name (Name, NamedThing, getOccName, getOccString, tidyNameOcc)
-import GHC.Types.Name.Reader (extendLocalRdrEnvList, greName, minusLocalRdrEnvList, unLocWithUserRdr)
+import GHC.Types.Name.Reader (extendLocalRdrEnvList, globalRdrEnvElts, greName, minusLocalRdrEnvList, unLocWithUserRdr)
 import GHC.Types.Name.Set (
     DefUses,
     NameSet,
@@ -166,6 +167,7 @@ import GHC.Types.Name.Set (
     intersectsNameSet,
     isEmptyNameSet,
     minusNameSet,
+    mkNameSet,
     nameSetElemsStable,
     unionNameSet,
     unionNameSets,
@@ -284,7 +286,11 @@ proofs options candidates hole = case th_hole hole of
             -- the induction hypothesis needs its type.
             cycle = maybe mempty (users groups) function
             circular = Set.fromList [nameOf user | Just name <- [function], user <- nameSetElemsStable cycle, user /= name]
-        typed <- catMaybes <$> traverse lookupCandidate candidates
+        -- See Note [Candidates of a hole of a type variable].
+        everything <- getGlobalRdrEnv
+        let given = mkNameSet (map candidateName candidates)
+            missing = [GreHFCand element | element <- globalRdrEnvElts everything, not (greName element `elemNameSet` given)]
+        typed <- catMaybes <$> traverse lookupCandidate (candidates <> missing)
         renamed <- tcg_rn_decls <$> getGblEnv
         let globals = filter ((`Set.notMember` circular) . fst) typed
             -- See Note [Writing a proof as a term] in Data.CFTA.Gen.Synthesis.Dependent.
@@ -602,6 +608,25 @@ rejection hole function locals goal source = do
 -- | The text of an error of the typechecker.
 message :: MsgEnvelope TcRnMessage -> SDoc
 message = formatBulleted . diagnosticMessage (defaultDiagnosticOpts @TcRnMessage) . errMsgDiagnostic
+
+{- Note [Candidates of a hole of a type variable]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+When the type of a hole is a rigid type variable, as the r of
+curryPair k x px = _, GHC gives the plugin only the local candidates
+(FastHoles1 in Note [Speeding up valid hole-fits] of GHC.Tc.Errors.Hole):
+only a local can have the type r. The search builds terms, and it needs the
+globals: k (Pair x px) needs the constructor Pair. So the plugin adds each
+name of the global reader environment that GHC does not give (entry 13 of
+pita-notes.md). At another hole, GHC gives all the names, and the plugin adds
+none.
+-}
+
+-- | The name of a candidate of GHC's hole fits.
+candidateName :: HoleFitCandidate -> Name
+candidateName candidate = case candidate of
+    IdHFCand identifier -> idName identifier
+    GreHFCand element -> greName element
+    NameHFCand name -> name
 
 -- | The name and the type of a candidate of GHC's hole fits.
 lookupCandidate :: HoleFitCandidate -> TcM (Maybe (Text, Type))
