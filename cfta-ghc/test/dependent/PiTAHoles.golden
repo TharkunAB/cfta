@@ -78,14 +78,14 @@ Found hole: _ :: foreach (xs :: [a]) -> foreach (ys :: [a]) -> size (xs ++ ys) :
         appendLaw :: foreach (xs :: [a])
                      -> foreach (ys :: [a])
                         -> size (xs ++ ys) :~: plus (size xs) (size ys)
-          (bound at PiTAHoles.hs:143:1)
+          (bound at PiTAHoles.hs:144:1)
 
 Found hole: _ :: foreach (m :: Nat) -> minSize m (Succ m) :~: m
         \m -> case m of { Zero -> Refl; Succ m' -> (case minSizeSucc m' of Refl -> Refl) }
         \m -> case m of { Zero -> Refl; Succ m' -> cong Succ (minSizeSucc m') }
         \m -> case m of { Zero -> Refl; Succ m' -> congSucc (minSizeSucc m') }
         minSizeSucc :: foreach (m :: Nat) -> minSize m (Succ m) :~: m
-          (bound at PiTAHoles.hs:148:1)
+          (bound at PiTAHoles.hs:149:1)
 
 Found hole: _ :: c x
         g x (f x)
@@ -99,4 +99,10 @@ Found hole: _ :: Dec (p -> q)
 Found hole: _ :: Dec (p -> q)
         No (\x -> notQ (x p))
         No (\x -> notQ (case notQ (x p) of {}))
+
+Found hole: _ :: r
+        k (Pair x px)
+
+Found hole: _ :: d
+        g (Pair x (f x))
 

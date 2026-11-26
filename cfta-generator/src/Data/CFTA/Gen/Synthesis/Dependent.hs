@@ -1322,7 +1322,8 @@ goalAutomaton limits problem root = rounds 0 Map.empty [root]
     applications component state =
         [ substitution
         | Just matched <- [matchTypeLoosely (binders component) emptySubstitution (componentResult component) state]
-        , substitution <- foldM (bindFromScope component) matched [typ | Argument typ <- componentParameters component]
+        , fromScope <- foldM (bindFromScope component) matched [typ | Argument typ <- componentParameters component]
+        , substitution <- foldM bindWitness fromScope [name | Foreach name _ <- componentParameters component]
         , normalType equations (substituteType substitution (componentResult component)) == state
         , typedBindings
             problem
@@ -1338,15 +1339,25 @@ goalAutomaton limits problem root = rounds 0 Map.empty [root]
             ]
         ]
     -- A parameter type with a variable that has no binding takes the
-    -- bindings of each variable of the scope whose type matches it.
+    -- bindings of each variable of the scope whose type matches it. With no
+    -- such variable, a dependent parameter can still be a witness.
     bindFromScope component substitution typ
         | Set.null (unbound component substitution typ) = [substitution]
         | otherwise =
-            nubOrd
+            case nubOrd
                 [ bound'
                 | (_, scoped) <- Map.toList (problemScope problem)
                 , Just bound' <- [matchTypeLoosely (binders component) substitution typ (normalType equations scoped)]
-                ]
+                ] of
+                [] -> [substitution]
+                found -> found
+    -- See Note [Witnesses].
+    bindWitness substitution name
+        | name `Map.member` substitutionIndices substitution = [substitution]
+        | otherwise =
+            [ substitution{substitutionIndices = Map.insert name (IVar scoped) (substitutionIndices substitution)}
+            | scoped <- Map.keys (problemScope problem)
+            ]
     unbound component substitution typ =
         Set.filter
             (\name -> name `Map.notMember` substitutionIndices substitution && name `Map.notMember` substitutionTypes substitution)
@@ -1370,6 +1381,22 @@ goalAutomaton limits problem root = rounds 0 Map.empty [root]
         ]
     proofState substitution typ =
         uncurry equalityType <$> equalitySides (normalType equations (substituteType substitution typ))
+
+{- Note [Witnesses]
+~~~~~~~~~~~~~~~~~~~
+A constructor of a dependent pair has a dependent parameter that its result
+does not bind, the witness:
+
+    Pair :: foreach (x :: a) -> b x -> Sigma a b
+
+When neither the result nor a variable of the scope for an ordinary
+parameter binds the witness, the use takes each variable of the scope as the
+witness, and the check of the typed bindings (Note [Typed bindings]) keeps
+the variables of its type. So composeSigma g f x = _ gets g (Pair x (f x)).
+A witness that is not a variable of the scope, as the VNil of
+Pair VNil (Pair xs Refl) or the call of Pair (size xs) (fromListVec xs), is
+not found.
+-}
 
 {- Note [Transport]
 ~~~~~~~~~~~~~~~~~~~~

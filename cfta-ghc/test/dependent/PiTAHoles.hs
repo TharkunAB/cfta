@@ -5,6 +5,7 @@ module PiTAHoles where
 
 import Data.Kind (Type)
 import Data.Void (Void)
+import GHC.Sigma (Sigma (Pair))
 import Data.Type.Equality (sym)
 import Data.List.Dependent (append, size, takeSize)
 import Data.List.Dependent.Properties
@@ -156,3 +157,12 @@ decImp :: Dec p -> Dec q -> Dec (p -> q)
 decImp (No notP) _ = _
 decImp (Yes _) (Yes q) = _
 decImp (Yes p) (No notQ) = _
+
+-- A dependent pair whose witness only its second component fixes: a type
+-- constructor of an argument of a local function (Sigma of k) is relevant,
+-- and the witness x is a variable of the scope.
+curryPair :: forall a (p :: a -> Type) r. (Sigma a p -> r) -> foreach (x :: a) -> p x -> r
+curryPair k x px = _
+
+composePair :: forall a (b :: a -> Type) d. (Sigma a b -> d) -> (foreach (x :: a) -> b x) -> foreach (x :: a) -> d
+composePair g f x = _

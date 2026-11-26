@@ -803,7 +803,8 @@ problem of Data.CFTA.Gen.Synthesis.Dependent:
 \* The components are GHC's candidates whose types translate and whose
   results matter for the goal: an equality, a type constructor in the goal
   (Dec and In of Dec (In x '[])), the type constructor of a type with index
-  arguments of a local variable, a data type with no constructors (Void of
+  arguments of a local variable or in an argument type of a local function
+  (Sigma of k :: Sigma a p -> r), a data type with no constructors (Void of
   remIrrefl :: RemoveFin c c y -> Void), or a type constructor in a
   parameter of a component with one of these results (One of CanOne :: One
   b -> Can b). A
@@ -867,6 +868,15 @@ holeProblem context = do
                            , constructor <- nonDetEltsUniqSet (tyConsOfType typ)
                            , isDatatype constructor
                            , null (tyConDataCons constructor)
+                           ]
+                        -- The argument types of the local functions, as the
+                        -- Sigma of k :: Sigma a p -> r, but not of the
+                        -- module's definitions among the local variables.
+                        <> [ name
+                           | (local, typ) <- locals
+                           , local `notElem` contextTopLevel context
+                           , argument <- functionArguments typ
+                           , name <- typeNames argument
                            ]
                     )
                 )
@@ -947,6 +957,9 @@ holeProblem context = do
     parameterType parameter = case parameter of
         Foreach _ typ -> typ
         Argument typ -> typ
+    functionArguments typ = case typ of
+        Dependent.TCon "->" [argument, result] -> argument : functionArguments result
+        _ -> []
     -- An equality of two variables from equalities only, as Refl, sym, and
     -- trans: the search has these steps itself. A lemma from evidence, as
     -- bumpDeterm :: BumpFin c x y1 -> BumpFin c x y2 -> y1 :~: y2, is not one.
