@@ -561,6 +561,11 @@ data Step
       derivation of the result under the unifier. See Note [Matches on Refl].
       -}
       Intro !Derivation
+    | {- | A function from a type that is not an equality, as @\\p -> q@: the
+      names that the argument binds, one or the two fields of a pair, and the
+      derivation of the result with them in scope. See Note [Lambdas].
+      -}
+      Lambda ![Name] !Derivation
     deriving (Eq, Ord, Show)
 
 {- | A derivation: a term of the automaton. 'renderDerivation' writes one as
@@ -1209,6 +1214,16 @@ goalAutomaton limits problem root = rounds 0 Map.empty [root]
                , Just problem' <- [matchOnRefl problem left right result]
                , body <- take 2 (derivations limits{limitStates = limitStates limits `div` 4} problem')
                ]
+            -- See Note [Lambdas].
+            <> [ transition (Lambda names body) []
+               | TCon "->" [argument, result] <- [state]
+               , state /= normalType equations (problemGoal problem)
+               , isNothing (equalitySides argument)
+               , not (uninhabited problem argument)
+               , limitStates limits >= 100
+               , let (names, problem') = lambdaProblem problem argument result
+               , body <- take 2 (derivations limits{limitStates = limitStates limits `div` 4} problem')
+               ]
             <> [ transition (Use Lemma (componentName component) (applied component substitution) Forward) children
                | component <- usableComponents problem
                , isNothing (equalitySides (componentResult component))
@@ -1490,6 +1505,7 @@ derivationCost :: Step -> [Int] -> Int
 derivationCost step costs = case step of
     Refl -> 0
     Intro body -> 1 + termCost body
+    Lambda _ body -> 1 + termCost body
     _ -> 1 + sum costs
   where
     termCost (Node step' children) = derivationCost step' (map termCost children)
@@ -1522,6 +1538,8 @@ renderDerivation derivation = case derivation of
     Node Contradiction [call] -> "case " <> renderDerivation call <> " of {}"
     -- See Note [Matches on Refl].
     Node (Intro body) _ -> "\\Refl -> " <> renderDerivation body
+    -- See Note [Lambdas].
+    Node (Lambda names body) _ -> "\\" <> lambdaPattern names <> " -> " <> renderDerivation body
     -- See Note [Transport].
     Node (Transport _ name arguments _) children
         | (proofs, [rest]) <- splitAt (length children - 1) children ->
@@ -1592,6 +1610,7 @@ renderTermWith visible (Node step children) = case step of
     Cong _ _
         | [child] <- children -> "case " <> term child <> " of Refl -> Refl"
     Intro body -> "\\Refl -> " <> term body
+    Lambda names body -> "\\" <> lambdaPattern names <> " -> " <> term body
     Contradiction
         | [call] <- children -> "case " <> term call <> " of {}"
     _ -> renderDerivation (Node step children)
@@ -2002,6 +2021,57 @@ with fewer than 100 states has no Intro, so that the searches nest at most
 three deep. A unifier that binds nothing gives no Intro: the problem of the
 body is then the same problem.
 -}
+
+{- Note [Lambdas]
+~~~~~~~~~~~~~~~~~
+An argument of a function type needs a function: the decision of an
+implication from the decisions of its parts is
+
+    Yes (\x -> case notP x of {})    with notP :: Not p, for Dec (p -> q)
+    No (\x -> notQ (x p))            with p :: p and notQ :: Not q
+
+A state of a function type whose argument is not an equality and has a value
+gets a Lambda: the argument is a new variable of the scope, and the body is
+a derivation of the result. An argument of a pair type binds its two
+fields, as \(x, y) -> notP x for Not (p, q). A field of an equality type is
+a hypothesis. As for a match on Refl (see Note [Matches on Refl]), the body
+is its own search with a quarter of the states, a search with fewer than
+100 states has no Lambda, and a state gets a Lambda for each of the first
+two derivations of the body. An argument of an equality type gets an Intro
+instead, and an argument with no value an Absurd.
+
+The goal itself gets no Lambda: the host introduces the binders of a goal of
+a function type, with a whole search for the body, the induction hypothesis
+on the binders, and eta reduction (Note [Lambda goals] in
+Data.CFTA.GHC.Dependent).
+-}
+
+{- | The names that a lambda binds and the problem of its body: a new
+variable of the argument's type, or one for each field of a pair, in the
+scope or as a hypothesis, and the result as the goal. See Note [Lambdas].
+-}
+lambdaProblem :: Problem -> Type -> Type -> ([Name], Problem)
+lambdaProblem problem argument result = (names, foldr bind problem{problemGoal = result} (zip names fields))
+  where
+    fields = case argument of
+        TCon pair [first', second'] | pair `elem` ["Tuple2", "(,)"] -> [first', second']
+        _ -> [argument]
+    types = result : argument : Map.elems (problemScope problem) <> map snd (problemHypotheses problem)
+    taken =
+        Map.keysSet (problemScope problem)
+            <> Set.fromList (map fst (problemHypotheses problem) <> map componentName (problemComponents problem))
+            <> Set.unions (map typeVariablesOf types)
+            <> Set.unions (map typeIndexVariables types)
+    names = freshNames taken (take (length fields) ["x", "y"])
+    bind (name, typ) problem'
+        | isJust (equalitySides typ) = problem'{problemHypotheses = (name, typ) : problemHypotheses problem'}
+        | otherwise = problem'{problemScope = Map.insert name typ (problemScope problem')}
+
+-- | The pattern of a lambda: a name, or a pair of names. See Note [Lambdas].
+lambdaPattern :: [Name] -> Text
+lambdaPattern names = case names of
+    [name] -> name
+    _ -> "(" <> Text.intercalate ", " names <> ")"
 
 {- | The problem of the body of a match on Refl: the unifier of the two
 sides refines the problem, and the goal is the result. Nothing when the sides

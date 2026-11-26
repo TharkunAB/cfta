@@ -282,6 +282,16 @@ is its own search in the refined problem:
 A nested search has a quarter of the states, so that the searches nest at
 most three deep.
 
+An argument of a function type whose argument is not an equality and has a
+value gets a lambda: the argument is a new variable of the scope, or a pair
+gives a variable for each field, and the body is a nested search for the
+result. So the decisions of an implication and of a conjunction are
+
+    Yes (\x -> case notP x of {})    No (\x -> notQ (x p))    No (\(x, y) -> notP x)
+
+The goal itself gets no lambda from the search: the plugin introduces the
+binders of a goal of a function type (see [The GHC host](#the-ghc-host)).
+
 A split can also match on a call of the induction hypothesis whose result is
 a data type and not an equality, as the step case of a decision procedure
 does. Each constructor of the result type gives a branch, a field of an
@@ -569,13 +579,17 @@ the wrong function: `\x -> Zero` before the library's `size` for
 `lengthNat = _`, and `\x -> x` for `oppositeFin (Succ n) = _`. Local
 variables of dependent function types add six fits, each the library's own
 proof, as `g x (f x)` for `composeDep g f x = _` and `Pair x (g x px)` for
-`mapSigmaSecond g (Pair x px) = _`.
+`mapSigmaSecond g (Pair x px) = _`. Lambdas inside arguments add six fits,
+each a proof of the library up to the names of its variables, as
+`No (\x -> notQ (x p))` for `decImp (Yes p) (No notQ) = _`. They also change
+two first fits: `decNot (Yes p) = _` gets `No (\x -> x p)`, the library's
+proof, and `replicateVec (Succ n) x = _` gets `tabulateVec (Succ n) (\x' -> x)`.
 
 | signature | holes | fits | the library's proof |
 | --- | --- | --- | --- |
 | mentions `:~:` | 156 | 153 | 141 |
-| mentions `foreach`, not `:~:` | 48 | 32 | 26 |
-| other | 180 | 154 | 116 |
+| mentions `foreach`, not `:~:` | 48 | 33 | 26 |
+| other | 180 | 159 | 116 |
 
 One hole, `zipVec (VCons x xs) (VCons y ys) = _`, reaches the limit of
 120 s of CPU time.
