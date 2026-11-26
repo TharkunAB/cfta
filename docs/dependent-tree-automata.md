@@ -478,49 +478,81 @@ check covers both forms of `cong`.
 
 An evaluation punches a hole into each clause of each definition of PLFH
 whose signature mentions `:~:`, at a copy of the book pinned on 2026-11-25:
-248 clauses, in 9 chapters of Part 1, 6 of Part 2, and 2 of Part 3. Proofs
+291 clauses, in 11 modules of Part 1, 6 of Part 2, and 2 of Part 3. Proofs
 whose result is evidence (`LE`, typing derivations) and programs of indexed
 types (`Vec`, `Fin`) are not in it. The book imports HaskLib, so the
 evaluation uses HaskLib and `examples/open-evaluation` of `85e78c2779`. On
 `945ea7a737` (Wave 16), GHC reports every hole. With the plugin at
-`7a13cea51`, 229 holes get a fit that GHC accepts, and 176 of these fits are
+`0ca087776`, 257 holes get a fit that GHC accepts, and 185 of these fits are
 the book's own proof:
 
 | part | holes | fits | the book's proof |
 | --- | --- | --- | --- |
-| 1 | 136 | 132 | 105 |
-| 2 | 98 | 86 | 61 |
+| 1 | 168 | 157 | 114 |
+| 2 | 109 | 89 | 61 |
 | 3 | 14 | 11 | 10 |
 
-On `85e78c2779` (Wave 12), with the plugin at `d8567764d`, 227 holes got a
-fit, and 174 the book's proof. The two new fits are the clauses of entry 10,
-which Wave 16 fixes. Between the two runs, the plugin changed only its
-checks of a cycle and its filter of repeated fits, and no other hole
-changed. Under load, two holes of Part 1 reached the time limit
-of 120 s; a second run of their modules gives their fits.
+`cfta-ghc/test/dependent/evaluate.sh` is the evaluation (see [Building on
+the Dependent Haskell
+fork](dependent-haskell-fork.md#evaluating-the-plugin-on-a-corpus)). Its
+first version did not read a clause whose body starts on the next line, and
+it had 248 holes. On these holes, the plugin got 227 fits on `85e78c2779`
+(Wave 12, the plugin at `d8567764d`) and 229 on `945ea7a737` (the plugin at
+`7a13cea51`). The two new fits are the clauses of entry 10, which Wave 16
+fixes.
 
 The plugin's changes for PLFH came from the misses of Part 1 and of the
 chapters of Part 2 that GHC reported on `7fd0ca5ce2`. BigStep,
-Substitution, and Part 3 were a held-out test until Wave 12: with the plugin
-at `48dc9fce3`, before the changes since then, BigStep got 10 of 12,
-Substitution 11 of 23, and Part 3 10 of 14. Now they get 12, 13, and 11.
+Substitution, and Part 3 were a held-out test until Wave 12: of the 248
+holes, with the plugin at `48dc9fce3`, before the changes since then,
+BigStep got 10 of 12, Substitution 11 of 23, and Part 3 10 of 14. Of the
+291 holes, they now get 12 of 12, 13 of 30, and 11 of 14.
 
-The 19 misses:
+The 34 misses:
 
 * The hole of `lengthReverseLaw` has a `foreach` type. Since Wave 16, GHC's
   own fit `lengthReverse` fills it (entry 9), but the plugin does not search
   at a function type.
 * Hypotheses of a dependent function type as parameters of the hole's
   definition (`renameCompEq`, `renameSubst`, `subSub`, `subSubW`, and the
-  `UApp` clauses of `congRename` and `congSubst`): the definition's type does
-  not translate, so it has no induction hypothesis.
+  `ULam` and `UApp` clauses of `congRename` and `congSubst`): the
+  definition's type does not translate, so it has no induction hypothesis.
+* Calls of lemmas with type arguments that GHC does not infer, as
+  `membershipRoundTrip @p @d r` (`substitution`, `substCommute`,
+  `substSingleAsCons`, `commuteAt`, `extsSeqAt`, `extsRenSeqAt`,
+  `witnessRoundTrip`, and the `There` clause of `membershipRoundTrip`).
+* Matches that the search does not make: on the result of a lemma with an
+  existential field (`anyRoundTrip`, `toFromDoubleOne`, `uniqueNormalForm`),
+  and on an equality field (the `Here` clause of `membershipRoundTrip`).
+* `foldrTimesSeed` and `foldrTimesAppend`: the book's proofs are terms of
+  `cong (times x)` and `timesAssoc`, as for `foldrPlusSeed`, but the search
+  ends after two states. The cause is not known.
 * Splits three levels deep (`decEqTy (TArr a1 a2) b`, `subInvDist`), a cycle
   of more than two definitions (`subInvJoinR1` and `subInvJoinR2` through
   `subInv`), a function argument with `foreach` parameters (`decIn`, two
   clauses), a witness of a Sigma type (`plusExists`), a `where` definition
-  (`swapTyping`), three single-clause proofs of Substitution with a case
-  inside (`subId`, `renSubst`, `substRename`), and a lemma call with type
-  applications (`substitution`).
+  (`swapTyping`), and three single-clause proofs of Substitution with a case
+  inside (`subId`, `renSubst`, `substRename`).
+
+The first version of the evaluation did not have 15 of these misses. For
+each of the 15, the plugin's `debug` option shows that the goal translates,
+that GHC rejects no candidate, and that the search ends after one to five
+states with no candidate.
+
+An evaluation of dependent-base (`3431c94`) punches a hole into each clause
+of each definition with a signature: 384 holes, in 20 modules. The modules
+compile at -O0 (entry 12). On `945ea7a737`, with the plugin at `0ca087776`,
+329 holes get a fit that GHC accepts, and 275 of these fits are the
+library's own proof. No change to the plugin came from this corpus.
+
+| signature | holes | fits | the library's proof |
+| --- | --- | --- | --- |
+| mentions `:~:` | 156 | 151 | 140 |
+| mentions `foreach`, not `:~:` | 48 | 26 | 21 |
+| other | 180 | 152 | 114 |
+
+One hole, `zipVec (VCons x xs) (VCons y ys) = _`, reaches the limit of
+120 s of CPU time.
 
 Not yet done:
 
