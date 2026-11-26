@@ -462,7 +462,7 @@ has, as a negation, keeps its fits.
 | equations | the branches of the axioms of the closed families that the problem reaches: a promoted constructor in a left side is a constructor pattern, a variable a variable pattern. A family with a branch that does not translate has no equations |
 | schemes | the kinds of the families, and the types of the promoted constructors |
 | datatypes | the data constructors of each data type that the problem reaches |
-| scope and hypotheses | the local variables of the hole (`ctl_bndrs` of the hole's location): a variable of an equality type is a hypothesis, and another variable is in the scope. A variable of a variable pattern on a `foreach` argument is not in the binder stack, and the goal has a copy of it: the plugin finds it by its name. The binder stack can also hold the top-level definitions of the module, with their polymorphic types (seen on `7fd0ca5ce2`). Such a type does not translate, and the definition is a component, from GHC's candidates. At a hole whose type is a type variable, GHC gives only the local variables (entry 13), and the plugin adds the global names of the module's scope. Another local variable whose type does not translate, as a hypothesis `gf :: foreach (x :: a) -> g (f x) :~: x` or a function `g :: foreach (x :: a) -> b x -> c x`, is a component with the hole's names, whatever its result |
+| scope and hypotheses | the local variables of the hole (`ctl_bndrs` of the hole's location): a variable of an equality type is a hypothesis, and another variable is in the scope. A dependent function type is a type constructor `foreach` with its binder, the binder's type, and the body, so that a variable of such a type is in the scope and is a component too. A variable of a variable pattern on a `foreach` argument is not in the binder stack, and the goal has a copy of it: the plugin finds it by its name. The binder stack can also hold the top-level definitions of the module, with their polymorphic types (seen on `7fd0ca5ce2`). Such a type does not translate, and the definition is a component, from GHC's candidates. At a hole whose type is a type variable, GHC gives only the local variables (entry 13), and the plugin adds the global names of the module's scope. Another local variable whose type does not translate, as a hypothesis `gf :: foreach (x :: a) -> g (f x) :~: x` or a function `g :: foreach (x :: a) -> b x -> c x`, is a component with the hole's names, whatever its result |
 | givens | the equalities of a match on evidence (`m ~ 'Succ m1` for `leAntisym (SleS p) (SleS q) = _`), and of the context of a constructor (`lookupEnv e x ~ 'MkClos m d`, of the class `~`), unified, and substituted in the goal and in the types of the local variables. A call has one value: two givens with equal calls unify their other sides |
 | components | GHC's candidates of the hole whose types translate and whose results are an equality, have the type constructor of the goal, or are a data type with no constructors (`Void`). Not components: the local variables, the definition that holds the hole, the definitions of the module that use it (from the module's definitions and uses, `tcg_dus`), because a fit that uses one can loop (such a definition can be a recursive call through its body instead, see above), and equalities between two variables from equalities only (`Refl`, `sym`, `trans`), because the search has these steps itself |
 | induction | the definition that holds the hole and the patterns of its clause. GHC 10.1 keeps the renamed `Match` of the clause in the error context of the hole's location (`MatchInCtxt`), so the plugin needs no source lookup. A wildcard is the variable `_`, as the hole's type names the binder of a wildcard on a `foreach` argument. The other definitions of the hole's cycle, with their calls of the hole's definition from the renamed source of the module (`keepRenamedSource`), are recursive calls through their bodies |
@@ -590,12 +590,15 @@ Witnesses of dependent pairs add two fits, each the library's own proof:
 the type constructor `Sigma` of an argument of the local function is
 relevant. The hole's type is a type variable, so GHC gives the plugin only
 the local candidates (entry 13), and the plugin adds the global names.
+Dependent function types in the search add one fit, the library's own
+proof `MkIso from to toFrom fromTo` for `isoSym (MkIso to from fromTo
+toFrom) = _`, whose fields have such types.
 
 | signature | holes | fits | the library's proof |
 | --- | --- | --- | --- |
 | mentions `:~:` | 156 | 153 | 141 |
 | mentions `foreach`, not `:~:` | 48 | 35 | 28 |
-| other | 180 | 159 | 116 |
+| other | 180 | 160 | 117 |
 
 One hole, `zipVec (VCons x xs) (VCons y ys) = _`, reaches the limit of
 120 s of CPU time.

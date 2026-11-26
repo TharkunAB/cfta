@@ -1,4 +1,4 @@
-Found hole: _ :: size (zip xs1 ys) :~: minSize (size xs1) (size ys)
+Found hole: _ :: size (zip xs2 ys) :~: minSize (size xs2) (size ys)
         lengthZip xs ys
 
 Found hole: _ :: Succ (plus m7 n5) :~: plus n5 (Succ m7)
@@ -48,7 +48,7 @@ Found hole: _ :: Dec (Succ m2 :~: Succ n2)
         case decEqNat m m of { Yes r1 -> (case decEqNat m n of { Yes r1 -> Yes (case r1 of Refl -> Refl); No r1 -> No (\Refl -> r1 Refl) }); No r1 -> No (\Refl -> r1 Refl) }
         case decEqNat m m of { Yes r1 -> (case decEqNat m n of { Yes r1 -> Yes (cong Succ r1); No r1 -> No (\Refl -> r1 Refl) }); No r1 -> (case r1 Refl of {}) }
 
-Found hole: _ :: (_ : (xs ++ '[])) :~: (_ : xs)
+Found hole: _ :: (_ : (xs1 ++ '[])) :~: (_ : xs1)
         case appendNilR xs of Refl -> Refl
 
 Found hole: _ :: Succ (minSize m1 m1) :~: Succ m1
@@ -87,7 +87,7 @@ Found hole: _ :: foreach (m :: Nat) -> minSize m (Succ m) :~: m
         minSizeSucc :: foreach (m :: Nat) -> minSize m (Succ m) :~: m
           (bound at PiTAHoles.hs:149:1)
 
-Found hole: _ :: c x
+Found hole: _ :: c x1
         g x (f x)
 
 Found hole: _ :: Dec (p -> q)
@@ -105,4 +105,7 @@ Found hole: _ :: r
 
 Found hole: _ :: d
         g (Pair x (f x))
+
+Found hole: _ :: (f x : mapList f xs) :~: (g x : mapList g xs)
+        case eq x of Refl -> case mapListEq eq xs of Refl -> Refl
 

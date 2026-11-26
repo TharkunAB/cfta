@@ -298,9 +298,15 @@ matchIndex variables substitution pattern index = case (pattern, index) of
     (IVar variable, _)
         | variable `Set.member` variables -> bind variable
     (ICon constructor children, ICon constructor' children')
-        | constructor == constructor' -> matchAll children children'
+        | constructor == constructor' -> matchAll substitution children children'
     (ICall function children, ICall function' children')
-        | function == function' -> matchAll children children'
+        -- A call of a variable that binds, as the g of the induction
+        -- hypothesis of mapListEq :: (foreach (x :: a) -> f x :~: g x) ->
+        -- ..., binds the variable to the other function, also to itself.
+        | function `Set.member` variables -> do
+            substitution' <- bindHead function function'
+            matchAll substitution' children children'
+        | function == function' -> matchAll substitution children children'
     _
         | pattern == index -> Just substitution
         | otherwise -> Nothing
@@ -310,10 +316,14 @@ matchIndex variables substitution pattern index = case (pattern, index) of
         Just bound
             | bound == index -> Just substitution
             | otherwise -> Nothing
-    matchAll children children'
+    bindHead variable function = case Map.lookup variable (substitutionIndices substitution) of
+        Nothing -> Just substitution{substitutionIndices = Map.insert variable (IVar function) (substitutionIndices substitution)}
+        Just (IVar bound) | bound == function -> Just substitution
+        Just _ -> Nothing
+    matchAll start children children'
         | length children /= length children' = Nothing
         | otherwise =
-            foldM (\current (child, child') -> matchIndex variables current child child') substitution (zip children children')
+            foldM (\current (child, child') -> matchIndex variables current child child') start (zip children children')
 
 {- | Match a pattern type against a type, as 'matchIndex' does: the index
 variables and the type variables of the set bind.
@@ -1216,12 +1226,12 @@ goalAutomaton limits problem root = rounds 0 Map.empty [root]
                ]
             -- See Note [Lambdas].
             <> [ transition (Lambda names body) []
-               | TCon "->" [argument, result] <- [state]
+               | Just (binder, argument, result) <- [functionParts state]
                , state /= normalType equations (problemGoal problem)
                , isNothing (equalitySides argument)
                , not (uninhabited problem argument)
                , limitStates limits >= 100
-               , let (names, problem') = lambdaProblem problem argument result
+               , let (names, problem') = lambdaProblem problem binder argument result
                , body <- take 2 (derivations limits{limitStates = limitStates limits `div` 4} problem')
                ]
             <> [ transition (Use Lemma (componentName component) (applied component substitution) Forward) children
@@ -2077,11 +2087,16 @@ Data.CFTA.GHC.Dependent).
 variable of the argument's type, or one for each field of a pair, in the
 scope or as a hypothesis, and the result as the goal. See Note [Lambdas].
 -}
-lambdaProblem :: Problem -> Type -> Type -> ([Name], Problem)
-lambdaProblem problem argument result = (names, foldr bind problem{problemGoal = result} (zip names fields))
+lambdaProblem :: Problem -> Maybe Name -> Type -> Type -> ([Name], Problem)
+lambdaProblem problem bound argument result = (names, foldr bind problem{problemGoal = result'} (zip names fields))
   where
+    -- The result of a dependent function type names its binder.
+    result' = case (bound, names) of
+        (Just binder, [name]) -> substituteType (Substitution (Map.singleton binder (IVar name)) Map.empty) result
+        _ -> result
+    -- A dependent function binds one variable, whatever its argument.
     fields = case argument of
-        TCon pair [first', second'] | pair `elem` ["Tuple2", "(,)"] -> [first', second']
+        TCon pair [first', second'] | isNothing bound && pair `elem` ["Tuple2", "(,)"] -> [first', second']
         _ -> [argument]
     types = result : argument : Map.elems (problemScope problem) <> map snd (problemHypotheses problem)
     taken =
@@ -2093,6 +2108,16 @@ lambdaProblem problem argument result = (names, foldr bind problem{problemGoal =
     bind (name, typ) problem'
         | isJust (equalitySides typ) = problem'{problemHypotheses = (name, typ) : problemHypotheses problem'}
         | otherwise = problem'{problemScope = Map.insert name typ (problemScope problem')}
+
+{- | The binder, the argument, and the result of a function type: an ordinary
+one, or a dependent one, as the host writes it (a type constructor
+"foreach" with the binder, its type, and the body). See Note [Lambdas].
+-}
+functionParts :: Type -> Maybe (Maybe Name, Type, Type)
+functionParts typ = case typ of
+    TCon "->" [argument, result] -> Just (Nothing, argument, result)
+    TCon "foreach" [TIndex (IVar binder), argument, body] -> Just (Just binder, argument, body)
+    _ -> Nothing
 
 -- | The pattern of a lambda: a name, or a pair of names. See Note [Lambdas].
 lambdaPattern :: [Name] -> Text

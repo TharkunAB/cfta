@@ -166,3 +166,14 @@ curryPair k x px = _
 
 composePair :: forall a (b :: a -> Type) d. (Sigma a b -> d) -> (foreach (x :: a) -> b x) -> foreach (x :: a) -> d
 composePair g f x = _
+
+-- A hypothesis of a dependent function type: the definition's type
+-- translates, so the hole has the induction hypothesis, and the recursive
+-- call passes the hypothesis on.
+mapList :: (a -> b) -> [a] -> [b]
+mapList _ [] = []
+mapList f (x : xs) = f x : mapList f xs
+
+mapListEq :: forall a b (f :: a -> b) (g :: a -> b). (foreach (x :: a) -> f x :~: g x) -> foreach (xs :: [a]) -> mapList f xs :~: mapList g xs
+mapListEq _ [] = Refl
+mapListEq eq (x : xs) = _

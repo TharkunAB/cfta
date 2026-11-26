@@ -825,7 +825,16 @@ holeProblem :: Context -> Maybe Problem
 holeProblem context = do
     goal <- given <$> typeOf named (contextGoal context)
     let enclosing = fst <$> contextClause context
-        locals = [(name, given typ') | (name, typ) <- contextLocals context, Just name /= enclosing, Just typ' <- [typeOf named typ]]
+        -- A definition of the module among the local variables is a
+        -- component from GHC's candidates when its type is a dependent
+        -- function type. See Note [Dependent function types].
+        locals =
+            [ (name, given typ')
+            | (name, typ) <- contextLocals context
+            , Just name /= enclosing
+            , Just typ' <- [typeOf named typ]
+            , not (name `elem` contextTopLevel context && isDependentFunction typ')
+            ]
         hypotheses = [(name, typ) | (name, typ@(Dependent.TCon ":~:" _)) <- locals]
         scope = Map.fromList [(name, typ) | (name, typ) <- locals, not (isEquality typ)]
         translated =
@@ -848,7 +857,8 @@ holeProblem context = do
             | (name, typ) <- contextLocals context
             , Just name /= enclosing
             , name `notElem` contextTopLevel context
-            , name `notElem` map fst locals
+            , -- See Note [Dependent function types].
+            name `notElem` [local | (local, typ') <- locals, not (isDependentFunction typ')]
             , Just component <- [componentWith named name typ]
             ]
         refineParameter parameter = case parameter of
@@ -945,6 +955,9 @@ holeProblem context = do
   where
     isEquality typ = case typ of
         Dependent.TCon ":~:" _ -> True
+        _ -> False
+    isDependentFunction typ = case typ of
+        Dependent.TCon "foreach" _ -> True
         _ -> False
     named variable = Map.findWithDefault (nameOf variable) (getKey (getUnique variable)) (contextNames context)
     given = substituteGivens named (map fst (contextLocals context)) (contextGivens context)
@@ -1064,6 +1077,9 @@ generalised component = component{componentTypeVariables = componentTypeVariable
             | typ <- componentResult component : map parameterType (componentParameters component)
             , name <- typeNames typ
             , name `notElem` bound
+            , -- The binder of a dependent function type is not free. See
+            -- Note [Dependent function types].
+            not ("%" `Text.isPrefixOf` name)
             ]
     parameterType parameter = case parameter of
         Foreach _ typ -> typ
@@ -1205,12 +1221,48 @@ typeOf named typ = case typ of
             Dependent.TCon (nameOf constructor) <$> traverse argument (filterOutInvisibleTypes constructor arguments)
     FunTy{ft_af = flag, ft_arg = argument', ft_res = result}
         | isVisibleFunArg flag -> (\a r -> Dependent.TCon "->" [a, r]) <$> typeOf named argument' <*> typeOf named result
+    -- See Note [Dependent function types].
+    DepFunTy _ binder body -> do
+        argument' <- typeOf named (varType binder)
+        body' <- typeOf named body
+        let bound = "%" <> Text.pack (show (piDepth body'))
+        pure
+            ( Dependent.TCon
+                "foreach"
+                [ Dependent.TIndex (IVar bound)
+                , argument'
+                , Dependent.substituteType (Dependent.Substitution (Map.singleton (named binder) (IVar bound)) Map.empty) body'
+                ]
+            )
     _ -> Dependent.TIndex <$> indexOf named typ
   where
     isType variable = typeKind (TyVarTy variable) `eqType` liftedTypeKind
+    piDepth typ' = case typ' of
+        Dependent.TCon "foreach" (_ : rest) -> 1 + maximum (0 : map piDepth rest)
+        Dependent.TCon _ arguments -> maximum (0 : map piDepth arguments)
+        _ -> 0 :: Int
     argument a
         | typeKind a `eqType` liftedTypeKind = typeOf named a
         | otherwise = Dependent.TIndex <$> indexOf named a
+
+{- Note [Dependent function types]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+The search has no dependent function type. The plugin writes one, as the
+RenEq r1 r2 of congRename :: RenEq r1 r2 -> foreach (t :: UTerm m) ->
+renameU r1 t :~: renameU r2 t, which is foreach (x :: Fin m) -> r1 x :~: r2 x,
+as a type constructor "foreach" with three arguments: the binder, its type,
+and the body. The binder has the name %k, where k is the number of foreach
+types inside the body (%0 for the innermost), so that two types that differ
+only in the names of their binders are one type. No Haskell variable has
+such a name, and no substitution binds one.
+
+So the definition's type translates, and the hole has the induction
+hypothesis. A local variable of such a type is a variable of the scope, so
+that a recursive call can pass it on (congRename eq l), and a component, so
+that the search can apply it (eq x). A state of such a type gets a lambda
+(Note [Lambdas] in Data.CFTA.Gen.Synthesis.Dependent), as
+\x -> congExt eq x.
+-}
 
 -- | A GHC type as an index term. See Note [A hole as a problem].
 indexOf :: (Var -> Text) -> Type -> Maybe Index
