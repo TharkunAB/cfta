@@ -1,6 +1,6 @@
 # Dependent tree automata
 
-Status: 2026-11-25. `Data.CFTA.Gen.Synthesis.Dependent` has the core of
+Status: 2026-11-26. `Data.CFTA.Gen.Synthesis.Dependent` has the core of
 index terms and normal forms, the search for equality goals and for goals
 of relations and vectors (`search`, `candidates`), proofs from types with no
 value, matches on `Refl`, and case splits for whole proofs by induction, on
@@ -442,22 +442,24 @@ that a form that GHC rejects leaves the other one.
 | components | GHC's candidates of the hole whose types translate and whose results are an equality, have the type constructor of the goal, or are a data type with no constructors (`Void`). Not components: the local variables, the definition that holds the hole, the definitions of the module that use it (from the module's definitions and uses, `tcg_dus`), because a fit that uses one can loop (such a definition can be a recursive call through its body instead, see above), and equalities between two variables from equalities only (`Refl`, `sym`, `trans`), because the search has these steps itself |
 | induction | the definition that holds the hole and the patterns of its clause. GHC 10.1 keeps the renamed `Match` of the clause in the error context of the hole's location (`MatchInCtxt`), so the plugin needs no source lookup. A wildcard is the variable `_`, as the hole's type names the binder of a wildcard on a `foreach` argument. The other definitions of the hole's cycle, with their calls of the hole's definition from the renamed source of the module (`keepRenamedSource`), are recursive calls through their bodies |
 
-The plugin is in an `OPTIONS_GHC` pragma of the module with the holes, and
-the module typechecks only (`-fno-code`). On `85e78c2779` (Wave 12), a
-plugin no longer changes which modules typecheck (entry 6 of
-`pita-notes.md`), so the module with the holes can also define the
-functions of its proofs. The plugin keeps the renamed source of the module
-(`keepRenamedSource`) for the calls of a cycle. It writes the term form of
-`cong` as the `cong` in scope takes its function: as a type application for
-HaskLib's, and as a visible argument for PLFH's (`forall (f :: a -> b) ->
-...`). It does not try both, because GHC can loop on the wrong one (entry
-11).
+The plugin is in an `OPTIONS_GHC` pragma of the module with the holes.
+Since `85e78c2779` (Wave 12), a plugin does not change which modules
+typecheck (entry 6 of `pita-notes.md`), so the module with the holes can
+also define the functions of its proofs. The plugin keeps the renamed source
+of the module (`keepRenamedSource`) for the calls of a cycle. It writes the
+term form of `cong` as the `cong` in scope takes its function: as a visible
+argument for the `cong` of dependent-base and of PLFH (`forall (f :: a ->
+b) -> ...`), and as a type application for a `cong` with a type argument. It
+does not try both, because GHC rejects one of them and each candidate costs
+a check.
 
-`cfta-ghc/test/dependent/check.sh` typechecks the hole modules with the
-plugin. It compares the fits with a golden file for each module, and it
-typechecks each module with the first fit of each hole in its place. Each
-hole of `PiTAHoles.hs` gets a correct first fit: a lemma of HaskLib
-(`lengthZip xs ys`), a step case with its hypothesis, another definition of
+`cfta-ghc/test/dependent/check.sh` compiles the hole modules with the
+plugin, with dependent-base from its checkout. It compares the fits with a
+golden file for each module, and it compiles each module with the first fit
+of each hole in its place. It compiles at `-O0`, because with `-fno-code`
+the interfaces of dependent-base lack the equations of some functions (entry
+12). Each hole of `PiTAHoles.hs` gets a correct first fit: a lemma of
+dependent-base (`lengthZip xs ys`), a step case with its hypothesis, another definition of
 the module with the goal's type (`plusZeroR' m`), a proof by cases with a
 split (`case m of { Zero -> Refl; Succ m' -> Refl }`), a constructor of a
 relation with the induction hypothesis (`SleS (leRefl n)`), a transport
@@ -468,39 +470,50 @@ recursive call through another definition (`case minSizeSelf' m of Refl ->
 Refl`). Three definitions of a cycle whose calls would loop are not fits:
 `minSizeUp`, which calls the hole's definition with a larger argument,
 `tokenGrow`, which grows that argument in a call of itself, and `tokenSame`,
-which passes a variable of a case on its parameter. In `PiTANoRefl.hs`, `Refl` is not in scope, so that GHC rejects the
-case chain of the step case of PLFH's `foldrPlusSeed`, and the plugin gives
-its term form.
+which passes a variable of a case on its parameter. In `PiTANoRefl.hs`,
+`Refl` is not in scope, so that GHC rejects the case chain of the step case
+of PLFH's `foldrPlusSeed`, and the plugin gives its term form. The `cong` of
+that module takes its function as a type argument (`TypeCong.hs`), so the
+check covers both forms of `cong`.
 
 An evaluation punches a hole into each clause of each definition of PLFH
 whose signature mentions `:~:`, at a copy of the book pinned on 2026-11-25:
 248 clauses, in 9 chapters of Part 1, 6 of Part 2, and 2 of Part 3. Proofs
 whose result is evidence (`LE`, typing derivations) and programs of indexed
-types (`Vec`, `Fin`) are not in it. On `85e78c2779` (Wave 12), GHC reports every
-hole. With the plugin at `d8567764d`, 227 holes get a fit that GHC accepts,
-and 174 of these fits are the book's own proof:
+types (`Vec`, `Fin`) are not in it. The book imports HaskLib, so the
+evaluation uses HaskLib and `examples/open-evaluation` of `85e78c2779`. On
+`945ea7a737` (Wave 16), GHC reports every hole. With the plugin at
+`7a13cea51`, 229 holes get a fit that GHC accepts, and 176 of these fits are
+the book's own proof:
 
 | part | holes | fits | the book's proof |
 | --- | --- | --- | --- |
 | 1 | 136 | 132 | 105 |
-| 2 | 98 | 84 | 59 |
+| 2 | 98 | 86 | 61 |
 | 3 | 14 | 11 | 10 |
+
+On `85e78c2779` (Wave 12), with the plugin at `d8567764d`, 227 holes got a
+fit, and 174 the book's proof. The two new fits are the clauses of entry 10,
+which Wave 16 fixes. Between the two runs, the plugin changed only its
+checks of a cycle and its filter of repeated fits, and no other hole
+changed. Under load, two holes of Part 1 reached the time limit
+of 120 s; a second run of their modules gives their fits.
 
 The plugin's changes for PLFH came from the misses of Part 1 and of the
 chapters of Part 2 that GHC reported on `7fd0ca5ce2`. BigStep,
 Substitution, and Part 3 were a held-out test until Wave 12: with the plugin
 at `48dc9fce3`, before the changes since then, BigStep got 10 of 12,
-Substitution 11 of 23, and Part 3 10 of 14. Now they get 12, 11, and 11.
+Substitution 11 of 23, and Part 3 10 of 14. Now they get 12, 13, and 11.
 
-The 21 misses:
+The 19 misses:
 
-* GHC: in four clauses of Substitution (`congRename`, `congSubst`), the
-  fork's rewrite of the clauses into `ret_arg` arguments hides the clause's
-  variable `eq` and its patterns from the hole (entry 10). The hole of
-  `lengthReverseLaw`, of a `foreach` type, gets no candidates (entry 9).
+* The hole of `lengthReverseLaw` has a `foreach` type. Since Wave 16, GHC's
+  own fit `lengthReverse` fills it (entry 9), but the plugin does not search
+  at a function type.
 * Hypotheses of a dependent function type as parameters of the hole's
-  definition (`renameCompEq`, `renameSubst`, `subSub`, `subSubW`): the
-  definition's type does not translate, so it has no induction hypothesis.
+  definition (`renameCompEq`, `renameSubst`, `subSub`, `subSubW`, and the
+  `UApp` clauses of `congRename` and `congSubst`): the definition's type does
+  not translate, so it has no induction hypothesis.
 * Splits three levels deep (`decEqTy (TArr a1 a2) b`, `subInvDist`), a cycle
   of more than two definitions (`subInvJoinR1` and `subInvJoinR2` through
   `subInv`), a function argument with `foreach` parameters (`decIn`, two
@@ -513,9 +526,9 @@ Not yet done:
 
 * The term form uses `sym`, `trans`, and `cong` without a check that they
   are in scope.
-* GHC's own fits include definitions that use the definition of the hole
-  (`plusZeroL m` for `plusZeroLoop m = _`), which loop. The plugin leaves
-  them.
+* GHC's own fits can include definitions that use the definition of the
+  hole, which loop. The plugin leaves them. (On `85e78c2779`, GHC gave
+  `plusZeroL m` for `plusZeroLoop m = _`; on `945ea7a737` it does not.)
 * A split on a recursive call can be on a call that decides nothing, as
   `decEqNat m m`, inside a later alternative.
 

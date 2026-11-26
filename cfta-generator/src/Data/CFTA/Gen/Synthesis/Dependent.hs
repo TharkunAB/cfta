@@ -346,7 +346,7 @@ data Parameter
     deriving (Eq, Ord, Show, Read)
 
 {- | A component: a name, its type variables, its parameters in order, and its
-result type. @lengthZip@ of HaskLib has the type variables @a@ and @b@, the
+result type. @lengthZip@ of dependent-base has the type variables @a@ and @b@, the
 parameters @Foreach "xs" [a]@ and @Foreach "ys" [b]@, and the result
 @size (zip xs ys) :~: minSize (size xs) (size ys)@.
 -}

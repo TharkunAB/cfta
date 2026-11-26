@@ -23,10 +23,10 @@ head.hackage overlay with `:merge`. `:override` hides the newer Hackage
 versions of a package that head.hackage also has (for example
 `th-abstraction-0.7`).
 
-## Status on 2026-11-25
+## Status on 2026-11-26
 
-With four local patches, on compiler `85e78c2779` (Wave 12, promoted on
-2026-11-25), every package builds (`cabal build all`), and the tests of
+With four local patches, on compiler `945ea7a737` (Wave 16, promoted on
+2026-11-26), every package builds (`cabal build all`), and the tests of
 `cfta-ghc` pass.
 A promotion of `_build/current` keeps the compiler's version and the
 `-inplace` unit ids of its packages, so cabal does not see that the
@@ -75,12 +75,13 @@ of `ForallT`.
 ## Checking candidates on the fork
 
 `cfta-ghc/test/dependent/check.sh` runs the plugin on the holes of
-`PiTAHoles.hs`, compares the fits with a golden file, and typechecks the
-module with the first fits in place of the holes.
+`PiTAHoles.hs` and `PiTANoRefl.hs`, compares the fits with a golden file,
+and compiles each module with the first fits in place of the holes. The
+modules import dependent-base from its checkout (`~/Code/dependent-base`).
 
 `cfta-generator/examples/dependent-haskell/` has the first candidates of
 `cfta-proof-search` as the bodies of their definitions, and `check.sh`
-compiles them with the fork's compiler and HaskLib from the fork's checkout.
+compiles them with the fork's compiler and dependent-base from its checkout.
 Cabal does not build these modules. Run the script after a wave updates
 `_build/current`:
 
