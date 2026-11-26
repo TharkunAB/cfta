@@ -1,15 +1,18 @@
 {-# LANGUAGE AllowAmbiguousTypes, DataKinds, ExperimentalDependentTypes, GADTs, TypeOperators #-}
 {-# OPTIONS_GHC -fplugin=Data.CFTA.GHC.Dependent #-}
 -- | A hole whose case chains GHC rejects: Refl is not in scope, so that only
--- the term form of a candidate typechecks. (With Refl in scope, GHC's own
+-- the term form of a candidate typechecks. The cong in scope takes its
+-- function as a type argument. (With Refl in scope, GHC's own
 -- hole fits loop on this goal on compiler ce90ccbe2e: entry 7 of the fork's
 -- pita-notes.md.)
 module PiTANoRefl where
 
 import Data.Type.Equality (sym)
-import HaskLib (Nat (..), cong, plus, trans, (:~:))
+import Data.Nat.Dependent (Nat (..), plus)
+import Data.Type.Equality.Dependent (trans, (:~:))
 import ListDefs (foldr)
 import SplitPlusAssoc (plusAssoc)
+import TypeCong (cong)
 import Prelude ()
 
 -- The step case of PLFH's foldrPlusSeed, with the induction hypothesis as an argument.

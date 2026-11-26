@@ -5,7 +5,7 @@ module EnvChecks where
 import Data.Kind (Type)
 import Data.Type.Equality ((:~:) (Refl))
 import EnvDefs (Env (..), Fin (..), lookupEnv)
-import HaskLib (Nat (..))
+import Data.Nat.Dependent (Nat (..))
 
 type EnvLookup :: forall n. Env n -> Fin n -> Nat -> Type
 data EnvLookup e x c where

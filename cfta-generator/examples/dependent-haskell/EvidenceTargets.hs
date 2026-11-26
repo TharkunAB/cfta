@@ -3,7 +3,9 @@
 module EvidenceTargets where
 
 import Data.Kind (Type)
-import HaskLib hiding (Vec (..))
+import Data.Nat.Dependent (Nat (..), plus)
+import Data.Nat.Dependent.Properties (plusZero)
+import Data.Type.Equality.Dependent ((:~:) (..))
 
 -- | The order of the naturals, as PLFH's Relations chapter has it.
 data LE :: Nat -> Nat -> Type where
@@ -29,7 +31,7 @@ plusMonoR n pq = case n of { Zero -> pq; Succ n' -> SleS (plusMonoR n' pq) }
 leSelfPlusZero :: foreach (n :: Nat) -> LE n (plus n 'Zero)
 leSelfPlusZero n = case plusZero n of Refl -> leRefl n
 
--- Vectors indexed by HaskLib's naturals.
+-- Vectors indexed by dependent-base's naturals.
 data Vec a (n :: Nat) where
     VNil :: Vec a 'Zero
     VCons :: a -> Vec a n -> Vec a ('Succ n)

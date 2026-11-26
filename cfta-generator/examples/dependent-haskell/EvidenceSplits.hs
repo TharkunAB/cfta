@@ -4,7 +4,7 @@
 module EvidenceSplits where
 
 import Data.Kind (Type)
-import HaskLib hiding (Vec (..))
+import Data.Nat.Dependent (Nat (..), plus)
 
 data LE :: Nat -> Nat -> Type where
     ZleN :: LE 'Zero n

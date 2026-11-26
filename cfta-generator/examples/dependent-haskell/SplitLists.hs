@@ -1,6 +1,9 @@
 {-# LANGUAGE AllowAmbiguousTypes, DataKinds, ExperimentalDependentTypes, GADTs, TypeOperators #-}
 module SplitLists where
-import HaskLib hiding (lengthAppend)
+import Data.List.Dependent (size, (++))
+import Data.Nat.Dependent (plus)
+import Data.Nat.Dependent.Properties (plusSucc)
+import Data.Type.Equality.Dependent ((:~:) (..))
 import PitaDefs (revOnto)
 lengthAppend :: forall a. foreach (xs :: [a]) -> foreach (ys :: [a]) -> size (xs ++ ys) :~: plus (size xs) (size ys)
 lengthAppend xs ys = case xs of { [] -> Refl; x : xs' -> (case lengthAppend xs' ys of Refl -> Refl) }

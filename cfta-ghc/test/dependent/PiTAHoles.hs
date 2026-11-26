@@ -6,9 +6,24 @@ module PiTAHoles where
 import Data.Kind (Type)
 import Data.Void (Void)
 import Data.Type.Equality (sym)
-import HaskLib hiding (Vec (..), plusComm, plusZero)
+import Data.List.Dependent (append, size, takeSize)
+import Data.List.Dependent.Properties
+    ( appendAssoc
+    , lengthAppend
+    , lengthAppendList
+    , lengthMap
+    , lengthMapZip
+    , lengthReverse
+    , lengthTakeSize
+    , lengthZip
+    , lengthZipMap
+    , lengthZipWith
+    )
+import Data.Nat.Dependent (Nat (..), Size, eqSize, minSize, natToInt, plus)
+import Data.Nat.Dependent.Properties (congFirst, congSucc, eqSizeRefl, plusAssoc, plusSucc)
+import Data.Type.Equality.Dependent ((:~:) (..), cong, gcastWith, rewrite, trans, withEquality)
 
--- A lemma of HaskLib proves the goal.
+-- A lemma of dependent-base proves the goal.
 zipLaw :: forall a b. foreach (xs :: [a]) -> foreach (ys :: [b]) -> size (zip xs ys) :~: minSize (size xs) (size ys)
 zipLaw xs ys = _
 

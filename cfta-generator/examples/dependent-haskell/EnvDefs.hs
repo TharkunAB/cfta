@@ -6,7 +6,7 @@
 module EnvDefs (Fin (..), Env (..), lookupEnv) where
 
 import Data.Kind (Type)
-import HaskLib (Nat (..))
+import Data.Nat.Dependent (Nat (..))
 
 data Fin :: Nat -> Type where
     FZ :: Fin ('Succ n)

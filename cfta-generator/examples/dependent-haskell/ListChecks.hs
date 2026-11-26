@@ -7,8 +7,8 @@
 -- a call as a retained argument in a case scrutinee (pita-notes.md, entry 5).
 module ListChecks where
 
-import Data.Type.Equality (sym)
-import HaskLib hiding (appendAssoc, foldr, map, plusAssoc)
+import Data.Nat.Dependent (Nat (..), plus)
+import Data.Type.Equality.Dependent ((:~:) (..), cong, sym, trans)
 import ListDefs (foldr, map, rev, shunt)
 import Prelude hiding (foldr, map)
 
@@ -41,11 +41,11 @@ shuntRev (x : xs) ys = case shuntRev xs (x : ys) of Refl -> case appendAssoc (re
 
 foldrPlusSeed :: foreach (xs :: [Nat]) -> foreach (z :: Nat) -> foldr plus z xs :~: plus (foldr plus 'Zero xs) z
 foldrPlusSeed [] _ = Refl
-foldrPlusSeed (x : xs) z = trans (cong @(plus x) (foldrPlusSeed xs z)) (sym (plusAssoc x (foldr plus Zero xs) z))
+foldrPlusSeed (x : xs) z = trans (cong (plus x) (foldrPlusSeed xs z)) (sym (plusAssoc x (foldr plus Zero xs) z))
 
 foldrPlusAppend :: foreach (xs :: [Nat]) -> foreach (ys :: [Nat]) -> foldr plus 'Zero (xs ++ ys) :~: plus (foldr plus 'Zero xs) (foldr plus 'Zero ys)
 foldrPlusAppend [] _ = Refl
-foldrPlusAppend (x : xs) ys = trans (cong @(plus x) (foldrPlusAppend xs ys)) (sym (plusAssoc x (foldr plus Zero xs) (foldr plus Zero ys)))
+foldrPlusAppend (x : xs) ys = trans (cong (plus x) (foldrPlusAppend xs ys)) (sym (plusAssoc x (foldr plus Zero xs) (foldr plus Zero ys)))
 
 revAppendSplit :: forall a. foreach (xs :: [a]) -> foreach (ys :: [a]) -> rev (xs ++ ys) :~: (rev ys ++ rev xs)
 revAppendSplit xs ys = case xs of { [] -> sym (appendNilR (rev ys)); x : xs' -> (case revAppendSplit xs' ys of Refl -> case appendAssoc (rev ys) (rev xs') [x] of Refl -> Refl) }
@@ -53,4 +53,4 @@ revAppendSplit xs ys = case xs of { [] -> sym (appendNilR (rev ys)); x : xs' -> 
 -- The term form of the step case of revInvolutive, with a promoted cons.
 revInvolutiveTerm :: forall a. foreach (xs :: [a]) -> rev (rev xs) :~: xs
 revInvolutiveTerm [] = Refl
-revInvolutiveTerm (x : xs) = trans (revAppend (rev xs) [x]) (cong @('(:) x) (revInvolutiveTerm xs))
+revInvolutiveTerm (x : xs) = trans (revAppend (rev xs) [x]) (cong ((:) x) (revInvolutiveTerm xs))

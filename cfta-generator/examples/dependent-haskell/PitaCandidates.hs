@@ -2,8 +2,11 @@
 -- | The first candidates of cfta-proof-search, as the bodies of their clauses.
 module PitaCandidates where
 
-import HaskLib hiding (plusAssoc)
-import HaskLib.Nat (plusComm)
+import Data.List.Dependent (size, zip, (++))
+import Data.List.Dependent.Properties (lengthZip)
+import Data.Nat.Dependent (Nat (..), minSize, plus)
+import Data.Nat.Dependent.Properties (plusComm, plusSucc, plusZero)
+import Data.Type.Equality.Dependent ((:~:) (..))
 import PitaDefs (revOnto)
 
 zipLaw :: forall a b. foreach (xs :: [a]) -> foreach (ys :: [b])
@@ -44,7 +47,7 @@ plusRearrange m n p q = case plusAssoc (plus m n) p q of Refl -> case plusAssoc 
 succOf :: forall (a :: Nat) (b :: Nat) (c :: Nat). plus a b :~: c -> 'Succ (plus a b) :~: 'Succ c
 succOf h = case h of Refl -> Refl
 
--- The commutativity lemma from HaskLib, used as a lemma.
+-- The commutativity lemma from dependent-base, used as a lemma.
 commAt :: foreach (m :: Nat) -> foreach (n :: Nat) -> plus m n :~: plus n m
 commAt m n = plusComm m n
 

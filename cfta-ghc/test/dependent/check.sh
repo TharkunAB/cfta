@@ -7,23 +7,25 @@
 #   cabal build cfta-ghc --project-file=cabal.project.dependent-haskell
 #   cfta-ghc/test/dependent/check.sh [--accept]
 #
-# A module typechecks only (-fno-code), and the plugin is in its OPTIONS_GHC
-# pragma, so that HaskLib compiles without it (pita-notes.md, entry 6). With
-# --accept, the script writes the golden files.
+# The plugin is in the OPTIONS_GHC pragma of a module, so that the plugin runs
+# on the module and not on dependent-base. The modules of dependent-base come
+# from its checkout. They compile at -O0, because with -fno-code their
+# interfaces lack checked equations (pita-notes.md, entry 12). With --accept,
+# the script writes the golden files.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 root=$(cd "$here/../../.." && pwd)
 ghc=$HOME/Code/ghc/_build/current/source/_build/stage1/bin/ghc
-dh=$HOME/Code/ghc/docs/dependent-haskell
+base=$HOME/Code/dependent-base/src
 defs=$root/cfta-generator/examples/dependent-haskell
-paths=(-i"$here" -i"$defs" -i"$dh/hasklib" -i"$dh/examples/open-evaluation")
+paths=(-i"$here" -i"$defs" -i"$base")
 out=$(mktemp -d)
 trap 'rm -rf "$out"' EXIT
 status=0
 cd "$root"
 for module in PiTAHoles PiTANoRefl; do
     LC_ALL=C.UTF-8 cabal exec -v0 --project-file=cabal.project.dependent-haskell -- \
-        "$ghc" -fno-code -fwrite-interface -fdiagnostics-color=never -package cfta-ghc \
+        "$ghc" -O0 -c --make -no-link -fdiagnostics-color=never -package cfta-ghc \
         "${paths[@]}" -outputdir "$out" -package ghc-experimental -package ghc-internal -XGHC2024 \
         "$here/$module.hs" > "$out/$module.messages" 2>&1 || true
     # The type of each hole and its valid fits, without GHC's other text.
@@ -45,7 +47,7 @@ for module in PiTAHoles PiTANoRefl; do
          $0 ~ "^module " module " " { print "module " module "Filled where"; next }
          / = _$/ { sub(/ = _$/, " = " first[++k]) }
          { print }' "$here/$module.hs" > "$out/${module}Filled.hs"
-    if "$ghc" -fno-code -fdiagnostics-color=never "${paths[@]}" -outputdir "$out" \
+    if "$ghc" -O0 -c --make -no-link -fdiagnostics-color=never "${paths[@]}" -outputdir "$out" \
         -package ghc-experimental -package ghc-internal -XGHC2024 "$out/${module}Filled.hs" > "$out/$module.filled" 2>&1; then
         echo "ok   $module: the first fits typecheck"
     else
