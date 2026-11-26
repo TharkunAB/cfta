@@ -10,7 +10,7 @@ test/holes/Holes.hs:5:9: error: [GHC-88464]
       Valid hole fits include
         count :: [a] -> Int (bound at test/holes/Holes.hs:5:1)
         length :: forall (t :: * -> *) a. Foldable t => t a -> Int
-          with length @[]
+          with length @[] @a
           (imported from `Prelude'
            (and originally defined in `GHC.Internal.Data.Foldable'))
         \x1 -> abs (length x1)
@@ -51,7 +51,7 @@ test/holes/Holes.hs:9:11: error: [GHC-88464]
           (imported from `Prelude'
            (and originally defined in `GHC.Internal.List'))
         maximum :: forall (t :: * -> *) a. (Foldable t, Ord a) => t a -> a
-          with maximum @[]
+          with maximum @[] @[a]
           (imported from `Prelude'
            (and originally defined in `GHC.Internal.Data.Foldable'))
         \x1 -> mconcat (sequence x1)
@@ -84,7 +84,7 @@ test/holes/Holes.hs:12:11: error: [GHC-88464]
         fmap :: forall (f :: * -> *) a b.
                 Functor f =>
                 (a -> b) -> f a -> f b
-          with fmap @[]
+          with fmap @[] @a @b
           (imported from `Prelude'
            (and originally defined in `GHC.Internal.Base'))
         (<$>) :: forall (f :: * -> *) a b.
