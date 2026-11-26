@@ -146,3 +146,7 @@ appendLaw = _
 -- minSizeSucc m1.
 minSizeSucc :: foreach (m :: Nat) -> minSize m ('Succ m) :~: m
 minSizeSucc = _
+
+-- Local variables of dependent function types: the fit applies them.
+composeLocal :: forall a (b :: a -> Type) (c :: a -> Type). (foreach (x :: a) -> b x -> c x) -> (foreach (x :: a) -> b x) -> foreach (x :: a) -> c x
+composeLocal g f x = _

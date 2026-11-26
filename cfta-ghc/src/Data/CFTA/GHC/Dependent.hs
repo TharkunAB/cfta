@@ -772,7 +772,8 @@ problem of Data.CFTA.Gen.Synthesis.Dependent:
   not translate as the type of a local variable, so the definition is a
   component, from GHC's candidates. Another local variable whose type does
   not translate, as a hypothesis eq :: foreach (x :: Fin m) -> r1 x :~: r2
-  x, is a component too, with the hole's names and givens.
+  x or a function g :: foreach (x :: a) -> b x -> c x, is a component too,
+  with the hole's names and givens, whatever its result.
 
 \* The components are GHC's candidates whose types translate and whose
   results matter for the goal: an equality, a type constructor in the goal
@@ -857,7 +858,14 @@ holeProblem context = do
                             , name <- typeNames (parameterType parameter)
                             ]
              in if names' == names then names else fixpoint names'
-        components = [component | component <- translated, relevant (componentResult component)]
+        -- A local variable is always a component: its result can be a type
+        -- variable applied to an index, as c x for g :: foreach (x :: a) ->
+        -- b x -> c x, which names no type constructor.
+        components =
+            [ component
+            | component <- translated
+            , relevant (componentResult component) || componentName component `elem` map componentName hypothesisComponents
+            ]
         relevant result = case result of
             Dependent.TCon ":~:" _ -> True
             Dependent.TCon name _ -> name `Set.member` relevantNames
