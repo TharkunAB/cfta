@@ -135,3 +135,14 @@ tokenTwo x (Succ n) = _
 tokenSame :: Nat -> Token
 tokenSame k = case k of
     j -> tokenTwo j (Succ Zero)
+
+-- A hole of a foreach type: the fit is a lambda, and the lambda of an
+-- application that ends in its binders is the application without them, as
+-- lengthAppend for \xs ys -> lengthAppend xs ys.
+appendLaw :: forall a. foreach (xs :: [a]) -> foreach (ys :: [a]) -> size (xs ++ ys) :~: plus (size xs) (size ys)
+appendLaw = _
+
+-- A lambda whose body splits on its binder, with the induction hypothesis
+-- minSizeSucc m1.
+minSizeSucc :: foreach (m :: Nat) -> minSize m ('Succ m) :~: m
+minSizeSucc = _

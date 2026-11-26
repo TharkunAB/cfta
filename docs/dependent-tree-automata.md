@@ -4,7 +4,8 @@ Status: 2026-11-26. `Data.CFTA.Gen.Synthesis.Dependent` has the core of
 index terms and normal forms, the search for equality goals and for goals
 of relations and vectors (`search`, `candidates`), proofs from types with no
 value, matches on `Refl`, and case splits for whole proofs by induction, on
-evidence, and on a recursive call (`splits`). The example
+evidence, and on a recursive call (`splits`). The plugin also searches at a
+hole of a function type, and gives a lambda. The example
 `cfta-proof-search` runs it on holes from HaskLib and PLFH. The plugin
 `Data.CFTA.GHC.Dependent` of `cfta-ghc` gives its candidates as fits for the
 typed holes of the fork, and GHC checks each candidate (see [The GHC
@@ -423,12 +424,26 @@ local variable of the check, because a recursive call has the polymorphic
 type of the signature. The fork runs the plugin in the local environment of
 the hole, which names the definition by its monomorphic binder, so the check
 removes that name. The plugin gives the texts that GHC accepts as fits,
-before GHC's own valid fits, and drops a fit of GHC that writes one of them.
+before GHC's own valid fits, and drops a fit of GHC that writes one of them,
+also with a type application (`lengthAppend @a` for `lengthAppend`).
 With Dependent Haskell, GHC also computes refinement fits by default and
 gives the plugin each list; the plugin searches once for each hole and adds
 its fits to the valid fits only. A hole that does not translate gets GHC's
 fits only. A derivation has two forms, the case chain and the term form, so
 that a form that GHC rejects leaves the other one.
+
+A hole can have a function type, as the hole of `lengthReverseLaw = _` with
+the type `foreach (xs :: [a]) -> size (reverse xs) :~: size xs`. The search
+has no type for a `foreach` binder. When the search of the hole gives no fit
+that GHC accepts, the plugin searches again with the visible binders of the
+hole's type as local variables, as for the clause `lengthReverseLaw xs = _`.
+The binders are also arguments of the induction hypothesis, after the
+clause's patterns, so that a split on a binder has the induction
+hypothesis. A fit of this search is the body of a lambda of the binders. An
+application of names that ends in the binders loses them (eta reduction):
+`\xs -> lengthReverse xs` is `lengthReverse`. GHC checks the whole fit
+against the hole's type. A goal of a function type that the first search
+has, as a negation, keeps its fits.
 
 | Part of the problem | From GHC |
 | --- | --- |
@@ -467,7 +482,9 @@ relation with the induction hypothesis (`SleS (leRefl n)`), a transport
 (`case leAntisym p q of Refl -> Refl`), a negation (`No (\case {})`), the
 split on the recursive call of a decision, a clause with a wildcard, and a
 recursive call through another definition (`case minSizeSelf' m of Refl ->
-Refl`). Three definitions of a cycle whose calls would loop are not fits:
+Refl`), and two holes of a `foreach` type: a lemma without its binders
+(`lengthAppend`), and a lambda with a split and the induction hypothesis
+(`\m -> case m of { Zero -> Refl; Succ m' -> ... minSizeSucc m' ... }`). Three definitions of a cycle whose calls would loop are not fits:
 `minSizeUp`, which calls the hole's definition with a larger argument,
 `tokenGrow`, which grows that argument in a call of itself, and `tokenSame`,
 which passes a variable of a case on its parameter. In `PiTANoRefl.hs`,
@@ -483,12 +500,14 @@ whose result is evidence (`LE`, typing derivations) and programs of indexed
 types (`Vec`, `Fin`) are not in it. The book imports HaskLib, so the
 evaluation uses HaskLib and `examples/open-evaluation` of `85e78c2779`. On
 `945ea7a737` (Wave 16), GHC reports every hole. With the plugin at
-`0ca087776`, 257 holes get a fit that GHC accepts, and 185 of these fits are
-the book's own proof:
+`0ca087776`, 257 holes got a fit that GHC accepts, and 185 of these fits
+were the book's own proof. Lambda goals (see [The GHC host](#the-ghc-host))
+add the fit `lengthReverse` of `lengthReverseLaw = _`, the book's proof, and
+change no other hole:
 
 | part | holes | fits | the book's proof |
 | --- | --- | --- | --- |
-| 1 | 168 | 157 | 114 |
+| 1 | 168 | 158 | 115 |
 | 2 | 109 | 89 | 61 |
 | 3 | 14 | 11 | 10 |
 
@@ -508,11 +527,8 @@ holes, with the plugin at `48dc9fce3`, before the changes since then,
 BigStep got 10 of 12, Substitution 11 of 23, and Part 3 10 of 14. Of the
 291 holes, they now get 12 of 12, 13 of 30, and 11 of 14.
 
-The 34 misses:
+The 33 misses:
 
-* The hole of `lengthReverseLaw` has a `foreach` type. Since Wave 16, GHC's
-  own fit `lengthReverse` fills it (entry 9), but the plugin does not search
-  at a function type.
 * Hypotheses of a dependent function type as parameters of the hole's
   definition (`renameCompEq`, `renameSubst`, `subSub`, `subSubW`, and the
   `ULam` and `UApp` clauses of `congRename` and `congSubst`): the
@@ -542,14 +558,19 @@ states with no candidate.
 An evaluation of dependent-base (`3431c94`) punches a hole into each clause
 of each definition with a signature: 384 holes, in 20 modules. The modules
 compile at -O0 (entry 12). On `945ea7a737`, with the plugin at `0ca087776`,
-329 holes get a fit that GHC accepts, and 275 of these fits are the
-library's own proof. No change to the plugin came from this corpus.
+329 holes got a fit that GHC accepts, and 275 of these fits were the
+library's own proof. No change to the plugin came from this corpus. Lambda
+goals add four fits and change no other hole. Two are proofs: a split under
+the lambda for `lengthMap f = _`, and `eqSizeRefl` for `eqNatRefl = _`, the
+library's proof. Two are programs, and a program of the right type can be
+the wrong function: `\x -> Zero` before the library's `size` for
+`lengthNat = _`, and `\x -> x` for `oppositeFin (Succ n) = _`.
 
 | signature | holes | fits | the library's proof |
 | --- | --- | --- | --- |
-| mentions `:~:` | 156 | 151 | 140 |
-| mentions `foreach`, not `:~:` | 48 | 26 | 21 |
-| other | 180 | 152 | 114 |
+| mentions `:~:` | 156 | 153 | 141 |
+| mentions `foreach`, not `:~:` | 48 | 27 | 21 |
+| other | 180 | 153 | 115 |
 
 One hole, `zipVec (VCons x xs) (VCons y ys) = _`, reaches the limit of
 120 s of CPU time.
@@ -559,7 +580,9 @@ Not yet done:
 * The term form uses `sym`, `trans`, and `cong` without a check that they
   are in scope.
 * GHC's own fits can include definitions that use the definition of the
-  hole, which loop. The plugin leaves them. (On `85e78c2779`, GHC gave
+  hole, which loop. The plugin leaves them. At a hole of a function type,
+  GHC gives the definition of the hole itself (`appendLaw` for
+  `appendLaw = _`). (On `85e78c2779`, GHC gave
   `plusZeroL m` for `plusZeroLoop m = _`; on `945ea7a737` it does not.)
 * A split on a recursive call can be on a call that decides nothing, as
   `decEqNat m m`, inside a later alternative.
@@ -582,8 +605,8 @@ Each step is one change that can be reviewed:
    fixes (`vappend (VCons x VNil) ys` at `Vec a ('Succ n)`), and the rule
    that a program uses each argument once.
 5. Done. The GHC host: the plugin `Data.CFTA.GHC.Dependent`, which checks
-   its candidates in GHC, with alternatives for the branches of a split
-   (see The GHC host).
+   its candidates in GHC, with alternatives for the branches of a split,
+   and lambdas at holes of a function type (see The GHC host).
 6. Partly done. Decisions and negations: types with no value, calls of
    lemmas with such a result type, matches on `Refl`, variables of function
    types, splits on a recursive call, and a recursive call through another

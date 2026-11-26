@@ -73,3 +73,17 @@ Found hole: _ :: Token
         tokenAt Zero
         tokenAt (Succ n)
 
+Found hole: _ :: foreach (xs :: [a]) -> foreach (ys :: [a]) -> size (xs ++ ys) :~: plus (size xs) (size ys)
+        lengthAppend
+        appendLaw :: foreach (xs :: [a])
+                     -> foreach (ys :: [a])
+                        -> size (xs ++ ys) :~: plus (size xs) (size ys)
+          (bound at PiTAHoles.hs:143:1)
+
+Found hole: _ :: foreach (m :: Nat) -> minSize m (Succ m) :~: m
+        \m -> case m of { Zero -> Refl; Succ m' -> (case minSizeSucc m' of Refl -> Refl) }
+        \m -> case m of { Zero -> Refl; Succ m' -> cong Succ (minSizeSucc m') }
+        \m -> case m of { Zero -> Refl; Succ m' -> congSucc (minSizeSucc m') }
+        minSizeSucc :: foreach (m :: Nat) -> minSize m (Succ m) :~: m
+          (bound at PiTAHoles.hs:148:1)
+

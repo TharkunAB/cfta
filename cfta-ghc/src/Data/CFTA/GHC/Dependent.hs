@@ -32,7 +32,8 @@ import Control.Applicative ((<|>))
 import Control.Exception (SomeException, try)
 import Control.Monad (forM_, guard, unless, when)
 import Control.Monad.IO.Class (liftIO)
-import Data.Char (isDigit)
+import Data.Bifunctor (first)
+import Data.Char (isAlphaNum, isDigit)
 import Data.Containers.ListUtils (nubOrd)
 import Data.Data (Data, Typeable, cast, gmapQ)
 import Data.Function (on)
@@ -104,7 +105,7 @@ import GHC.Rename.Expr (rnLExpr)
 import GHC.Tc.Errors.Hole.FitTypes (
     HoleFit (RawHoleFit, TcHoleFit),
     HoleFitCandidate (..),
-    TcHoleFit (hfName, hfRefLvl, hfWrap),
+    TcHoleFit (hfName, hfRefLvl),
     TypedHole (..),
  )
 import GHC.Tc.Errors.Hole.Plugin (HoleFitPlugin (..), HoleFitPluginR (..))
@@ -255,8 +256,9 @@ holeFits options =
         RawHoleFit document ->
             spaced (fst (Text.breakOn "::" (Text.pack (showSDocUnsafe (withPprStyle defaultUserStyle document)))))
                 `elem` map spaced found
-        -- A fit of an identifier alone, as Token for the hole of a Token.
-        TcHoleFit found' -> hfRefLvl found' == 0 && null (hfWrap found') && nameOf (hfName found') `elem` found
+        -- A fit of an identifier, as Token for the hole of a Token, or
+        -- lengthAppend @a for the plugin's lengthAppend.
+        TcHoleFit found' -> hfRefLvl found' == 0 && nameOf (hfName found') `elem` found
     spaced = Text.unwords . Text.words
 
 {- | The proofs of a hole: at most the given number, each one that GHC
@@ -309,13 +311,29 @@ proofs options candidates hole = case th_hole hole of
                     , contextGivens = givens
                     , contextTopLevel = topLevel
                     , contextMutual = [(name, typ, sites) | (name, typ) <- typed, Just sites <- [lookup name mutual]]
+                    , contextLambda = []
                     }
             problem = holeProblem context
+            -- See Note [Lambda goals].
+            (binders, body) = lambdaBinders goal
+            taken = Set.fromList (Map.elems names <> map fst typed <> map fst locals)
+            lambdaNames = binderNames names taken (map fst binders)
+            lambdaProblem = do
+                guard (not (null binders))
+                holeProblem
+                    context
+                        { contextGoal = body
+                        , contextLocals = reverse (zip lambdaNames (map snd binders)) <> locals
+                        , contextLambda = lambdaNames
+                        }
         when (optionDebug options) . liftIO . hPutStrLn stderr $ case problem of
             Nothing -> "PiTA: the goal does not translate: " <> showPprUnsafe goal
             Just problem' ->
                 let found = Dependent.search limits problem'
                  in show problem' <> "\nPiTA: " <> show (Dependent.searchStates found) <> " states"
+        forM_ lambdaProblem $ \problem' ->
+            when (optionDebug options) . liftIO . hPutStrLn stderr $
+                "PiTA: the body of \\" <> Text.unpack (Text.unwords lambdaNames) <> ": " <> show problem'
         unless (null (optionTries options)) $ do
             types <- traverse (\identifier -> (,) identifier <$> liftZonkM (zonkTcType (idType identifier))) identifiers
             liftIO . hPutStrLn stderr . showSDocUnsafe . withPprStyle (PprDump neverQualify) $
@@ -331,18 +349,20 @@ proofs options candidates hole = case th_hole hole of
                     goal
                     text'
             liftIO . hPutStrLn stderr $ "PiTA: try " <> Text.unpack text' <> ": " <> fromMaybe "accepted" reason
-        case problem of
-            Nothing -> pure []
-            Just problem' ->
-                -- The definition of the hole is not a local variable of the
-                -- check: a recursive call has its polymorphic type from the
-                -- signature, and the binder stack has its monomorphic one,
-                -- with another unique.
-                let terms = [identifier | identifier <- identifiers, Just (nameOf identifier) /= fmap nameOf function]
-                 in firstAccepted (optionFits options) (logged function terms goal) . nubOrd $
-                        case Dependent.candidates limits problem' of
-                            [] -> Dependent.splits limits problem'
-                            direct -> direct
+        -- The definition of the hole is not a local variable of the
+        -- check: a recursive call has its polymorphic type from the
+        -- signature, and the binder stack has its monomorphic one,
+        -- with another unique.
+        let terms = [identifier | identifier <- identifiers, Just (nameOf identifier) /= fmap nameOf function]
+            fitsOf wrap problem' =
+                firstAccepted (optionFits options) (logged function terms goal) . nubOrd . map wrap $
+                    case Dependent.candidates limits problem' of
+                        [] -> Dependent.splits limits problem'
+                        direct -> direct
+        direct <- maybe (pure []) (fitsOf id) problem
+        if null direct
+            then maybe (pure []) (fitsOf (lambda lambdaNames)) lambdaProblem
+            else pure direct
   where
     logged function identifiers goal text' = do
         reason <- rejection hole function identifiers goal text'
@@ -606,9 +626,10 @@ definition that holds the hole (the definition's name and the patterns of
 its arguments), the source names of the variables by their uniques (see
 Note [Tidied holes]), the givens of the hole's implications (see Note
 [Givens of a hole]), the names of the module's top-level definitions
-among the local variables, and the definitions that call the hole's
+among the local variables, the definitions that call the hole's
 definition, with their types and their calls of it (see Note [Mutual
-recursion] in Data.CFTA.Gen.Synthesis.Dependent).
+recursion] in Data.CFTA.Gen.Synthesis.Dependent), and the binders of a
+lambda around the fits (see Note [Lambda goals]).
 -}
 data Context = Context
     { contextGoal :: Type
@@ -619,6 +640,7 @@ data Context = Context
     , contextGivens :: [Type]
     , contextTopLevel :: [Text]
     , contextMutual :: [(Text, Type, [[Maybe (Int, Bool)]])]
+    , contextLambda :: [Text]
     }
 
 {- Note [Tidied holes]
@@ -650,6 +672,79 @@ distinctNames = go Map.empty Set.empty
         fresh k candidate
             | candidate `Set.member` taken = fresh (k + 1) (base <> Text.pack (show k))
             | otherwise = candidate
+
+{- Note [Lambda goals]
+~~~~~~~~~~~~~~~~~~~~~~~
+A hole can have a function type: the hole of lengthReverseLaw = _ has the
+type foreach (xs :: [a]) -> size (reverse xs) :~: size xs, and the search
+has no type for a foreach binder. When the search of the hole gives no fit
+that GHC accepts, the plugin searches again with the visible binders of the
+hole's type as local variables, as for the clause lengthReverseLaw xs = _:
+
+\* The goal is the result of the function type.
+
+\* A foreach binder keeps its name, and the result names it. A binder of an
+  ordinary function type gets a new name, x, x1, and so on.
+
+\* The binders are arguments of the induction hypothesis after the clause's
+  patterns, so that a split on a binder gets the induction hypothesis
+  (\m -> case m of { ... plusZero m1 ... }).
+
+A fit of the second search is the body of a lambda of the binders:
+\xs -> lengthReverse xs. When the body is an application of names that ends
+in the binders, the fit is the application without them (eta reduction),
+as lengthReverse. GHC checks the whole fit against the hole's type.
+
+The second search comes only after the first, so that a goal of a function
+type that the search has (Not (m :~: n), a negation) keeps its fits.
+-}
+
+{- | The visible binders of a function type, with their types, and the
+result: a foreach binder has its variable, and the argument of an ordinary
+function type has none. See Note [Lambda goals].
+-}
+lambdaBinders :: Type -> ([(Maybe Var, Type)], Type)
+lambdaBinders typ
+    | Just typ' <- coreView typ = lambdaBinders typ'
+lambdaBinders typ = case typ of
+    DepFunTy _ binder body -> first ((Just binder, varType binder) :) (lambdaBinders body)
+    FunTy{ft_af = flag, ft_arg = argument, ft_res = result}
+        | isVisibleFunArg flag -> first ((Nothing, argument) :) (lambdaBinders result)
+    _ -> ([], typ)
+
+{- | The names of the binders of a lambda: a variable has its name of the
+hole (see Note [Tidied holes]), and a binder with no variable gets the first
+of x, x1, and so on that no other name has.
+-}
+binderNames :: Map.Map Word64 Text -> Set.Set Text -> [Maybe Var] -> [Text]
+binderNames names = go
+  where
+    go _ [] = []
+    go taken (binder : rest) = name : go (Set.insert name taken) rest
+      where
+        name = case binder of
+            Just variable -> Map.findWithDefault (nameOf variable) (getKey (getUnique variable)) names
+            Nothing -> fresh (1 :: Int) "x"
+        fresh k candidate
+            | candidate `Set.member` taken = fresh (k + 1) ("x" <> Text.pack (show k))
+            | otherwise = candidate
+
+{- | A fit for the body of a function as a fit for the function: a lambda of
+the binders, without the binders at the end of an application of names (eta
+reduction). See Note [Lambda goals].
+-}
+lambda :: [Text] -> Text -> Text
+lambda binders body = case reduce (reverse binders) (reverse atoms) of
+    (kept, function@(_ : _)) | all plain atoms -> abstract (reverse kept) (Text.unwords (reverse function))
+    _ -> abstract binders body
+  where
+    atoms = Text.words body
+    plain atom = Text.all (\c -> isAlphaNum c || c `elem` ("_'." :: String)) atom
+    reduce (binder : binders') (atom : rest)
+        | atom == binder && binder `notElem` rest = reduce binders' rest
+    reduce binders' rest = (binders', rest)
+    abstract [] text' = text'
+    abstract names' text' = "\\" <> Text.unwords names' <> " -> " <> text'
 
 {- Note [A hole as a problem]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -773,7 +868,8 @@ holeProblem context = do
             -- one has them as rigid variables.
             typ <- lookup name (contextGlobals context) <|> lookup name (contextLocals context)
             component <- componentOf name typ
-            arguments <- traverse patternIndex patterns
+            -- The binders of a lambda are arguments after the patterns.
+            arguments <- (<> map IVar (contextLambda context)) <$> traverse patternIndex patterns
             guard (length arguments == length (componentParameters component))
             pure
                 ( Induction

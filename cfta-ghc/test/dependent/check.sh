@@ -34,7 +34,7 @@ for module in PiTAHoles PiTANoRefl; do
          /Found hole:/ { sub(/^ *• */, ""); hole = $0; if (hole ~ /: *$/) { sub(/ *$/, "", hole); wrapped = 1 } else print; next }
          /Valid hole fits include/ { fits = 1; sub(/^.*Valid hole fits include */, ""); if ($0 != "") print "        " $0; next }
          fits && /^ *\|/ || fits && /Valid refinement hole fits include/ { fits = 0; print ""; next }
-         fits { print }' "$out/$module.messages" > "$out/$module.fits"
+         fits { print }' "$out/$module.messages" | sed "s|$here/||g" > "$out/$module.fits"
     # The module with the first fit of each hole in its place, in the order
     # of the holes, without the plugin. GHC must accept it.
     awk -v fits="$out/$module.fits" -v module="$module" 'BEGIN {
