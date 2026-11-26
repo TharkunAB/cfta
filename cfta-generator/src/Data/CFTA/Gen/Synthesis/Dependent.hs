@@ -410,6 +410,18 @@ indexSize index = case index of
     ICon _ arguments -> 1 + sum (map indexSize arguments)
     ICall _ arguments -> 1 + sum (map indexSize arguments)
 
+-- | The subterm of an index term at a path of argument positions, if it has one.
+indexAt :: [Int] -> Index -> Maybe Index
+indexAt path index = case (path, index) of
+    ([], _) -> Just index
+    (position : rest, ICon _ arguments) -> argumentAt position arguments >>= indexAt rest
+    (position : rest, ICall _ arguments) -> argumentAt position arguments >>= indexAt rest
+    _ -> Nothing
+  where
+    argumentAt position arguments = case drop position arguments of
+        argument : _ -> Just argument
+        [] -> Nothing
+
 {- | Each subterm of an index term with its path (the argument positions
 from the root) and a function that replaces it. The first is the term
 itself.
@@ -474,6 +486,10 @@ data Induction = Induction
     , inductionArguments :: ![Index]
     , inductionMutual :: ![Mutual]
     -- ^ The definitions that call the definition of the hole.
+    , inductionTypeArguments :: ![Name]
+    {- ^ The type variables of the definition that a type application gives,
+    in order. See Note [Type arguments of a recursive call].
+    -}
     }
     deriving (Show)
 
@@ -656,6 +672,8 @@ data Rule = Rule
     -- ^ The types of the ordinary parameters.
     , ruleAllowed :: Substitution -> Bool
     -- ^ A condition on the bindings (see Note [The induction hypothesis]).
+    , ruleTypeArguments :: ![Name]
+    -- ^ See Note [Type arguments of a recursive call].
     }
 
 {- | A parameter of a rule: a dependent one, whose binding comes from
@@ -672,7 +690,7 @@ problemRules problem =
         <> mapMaybe hypothesisRule (problemHypotheses problem)
         <> maybe [] inductionRules (problemInduction problem)
         <> [ rule
-           | Just (Induction _ clause mutuals) <- [problemInduction problem]
+           | Just (Induction _ clause mutuals _) <- [problemInduction problem]
            , Mutual component calls <- mutuals
            , rule <- lemmaRulesWith InductionHypothesis (\values -> smallerThrough calls values clause) component
            ]
@@ -722,14 +740,15 @@ problemRules problem =
                 , ruleRight = right
                 , ruleProofs = [typ | Argument typ <- componentParameters component]
                 , ruleAllowed = allowed
+                , ruleTypeArguments = []
                 }
     hypothesisRule (name, typ) = do
         (left, right) <- equalitySides (normalType equations typ)
-        pure (Rule Hypothesis name Set.empty [] [] [] Set.empty left right [] (const True))
+        pure (Rule Hypothesis name Set.empty [] [] [] Set.empty left right [] (const True) [])
     -- An ordinary argument of the induction hypothesis is a child proof, or
     -- a variable of the scope that is the clause's argument or inside it.
     -- See Note [The induction hypothesis].
-    inductionRules (Induction component clause _) =
+    inductionRules (Induction component clause _ typeArguments) =
         [ instantiateFixed
             fixed
             rule
@@ -737,7 +756,7 @@ problemRules problem =
                 , ruleProofs = [typ | (Argument typ, Ordinary) <- zip (componentParameters component) slots]
                 , ruleAllowed = \substitution ->
                     let substitution' = substitution{substitutionIndices = substitutionIndices fixed <> substitutionIndices substitution}
-                     in decreases (map (slotValue substitution') slots) clause
+                     in decreasesOn component (map (slotValue substitution') slots) clause
                             && and
                                 [ maybe
                                     False
@@ -746,7 +765,8 @@ problemRules problem =
                                 | (Argument typ, Fixed (IVar name)) <- zip (componentParameters component) slots
                                 ]
                 }
-        | Just rule <- [componentRule InductionHypothesis (const True) component]
+        | Just rule' <- [componentRule InductionHypothesis (const True) component]
+        , let rule = rule'{ruleTypeArguments = typeArguments}
         , slots <- traverse slotChoices (zip (componentParameters component) (clause <> repeat (IVar "")))
         , Just fixed <- [fixedBindings component rule slots]
         ]
@@ -829,6 +849,25 @@ parameterName parameter = case parameter of
     Foreach name _ -> Just name
     Argument _ -> Nothing
 
+{- | Whether the arguments of a call of a component are lexicographically
+smaller than the clause's arguments, without the parameters of a dependent
+function type. Such a parameter, as the hypothesis of congRename :: RenEq r1
+r2 -> foreach (t :: UTerm m) -> ..., is a function with no structural order,
+and its argument in a recursive call can be a new one (\x -> congExt eq x).
+The order of the other arguments stays the same, so the order is
+lexicographic in each call alike.
+-}
+decreasesOn :: Component -> [Maybe Index] -> [Index] -> Bool
+decreasesOn component arguments clause =
+    decreases
+        [argument | (argument, parameter) <- zip arguments parameters, structural parameter]
+        [old | (old, parameter) <- zip clause parameters, structural parameter]
+  where
+    parameters = componentParameters component <> repeat (Argument (TCon "" []))
+    structural parameter = case parameter of
+        Argument (TCon "foreach" _) -> False
+        _ -> True
+
 {- | Whether the arguments are lexicographically smaller than the clause's
 arguments. An unknown argument (Nothing) is neither smaller nor equal.
 -}
@@ -909,8 +948,9 @@ usesAt problem rule (left, right) =
         [ (direction, substitution)
         | (direction, patternLeft, patternRight) <-
             [(Forward, ruleLeft rule, ruleRight rule), (Backward, ruleRight rule, ruleLeft rule)]
-        , substitution <-
+        , matched <-
             matchBoth patternLeft left patternRight right <> matchBoth patternRight right patternLeft left
+        , let substitution = bindFromTypes problem rule matched
         , usable problem rule substitution
         , instantiated problem patternLeft substitution == left
         , instantiated problem patternRight substitution == right
@@ -928,12 +968,14 @@ and the other side in normal form, for each use whose side matches the term.
 A side that is a bare variable does not match. See Note [Rewrites from a
 variable].
 -}
-rewritesBy :: Problem -> Rule -> Index -> [(Direction, Substitution, Index)]
-rewritesBy problem rule term =
+rewritesBy :: Problem -> Rule -> Maybe Index -> Index -> [(Direction, Substitution, Index)]
+rewritesBy problem rule target term =
     [ (direction, substitution, instantiated problem other substitution)
     | (direction, side, other) <- [(Forward, ruleLeft rule, ruleRight rule), (Backward, ruleRight rule, ruleLeft rule)]
     , not (bareVariable side)
-    , Just substitution <- [matchIndex (ruleBinders rule) emptySubstitution side term]
+    , Just matched <- [matchIndex (ruleBinders rule) emptySubstitution side term]
+    , Just completed <- [complete matched other]
+    , let substitution = bindFromTypes problem rule completed
     , all (`Map.member` substitutionIndices substitution) (indexVariables other `Set.intersection` ruleBinders rule)
     , usable problem rule substitution
     , instantiated problem side substitution == term
@@ -942,6 +984,46 @@ rewritesBy problem rule term =
     bareVariable side = case side of
         IVar variable -> variable `Set.member` ruleBinders rule
         _ -> False
+    -- See Note [Rewrites towards the right side].
+    complete matched other
+        | Set.null (unboundIn matched other) = Just matched
+        | Just right <- target = matchIndex (ruleBinders rule) matched other right
+        | otherwise = Just matched
+    unboundIn substitution other =
+        Set.filter (`Map.notMember` substitutionIndices substitution) (indexVariables other `Set.intersection` ruleBinders rule)
+
+{- Note [Rewrites towards the right side]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+A rewrite matches one side of a rule against a subterm of the left side of
+the goal, and the other side of the rule replaces it. A variable of the rule
+that only the other side has gets no binding from the match: the induction
+hypothesis of congRename :: RenEq r1 r2 -> foreach (t :: UTerm m) ->
+renameU r1 t :~: renameU r2 t at the goal
+
+    ULam (renameU (extU r1) b) :~: ULam (renameU (extU r2) b)
+
+binds r1 and t from renameU (extU r1) b, and not r2. The proof of its
+hypothesis (\x -> congExt eq x) fixes r2 only later. So the other side
+matches the subterm of the right side of the goal at the same position,
+when the right side has one: there it binds r2 := extU r2. A rewrite whose
+other side still has a variable with no binding does not happen, as before.
+-}
+
+{- | The bindings of a use of a rule with the bindings that the types of its
+dependent bindings give: a variable of the rule that only the type of a
+dependent parameter has, as the m of the induction hypothesis of
+congRename :: RenEq r1 r2 -> foreach (t :: UTerm m) -> ... for the binding
+t := b with b :: UTerm ('Succ m), binds to the index of the type of the
+binding (m := 'Succ m). A type that does not match leaves the bindings, and
+the check of the typed bindings decides (Note [Typed bindings]).
+-}
+bindFromTypes :: Problem -> Rule -> Substitution -> Substitution
+bindFromTypes problem rule substitution0 = foldl bindOne substitution0 (ruleTypes rule)
+  where
+    bindOne substitution (binder, declared) = fromMaybe substitution $ do
+        value <- Map.lookup binder (substitutionIndices substitution)
+        (_, actual) <- indexType problem binder Map.empty value
+        matchType (ruleBinders rule) substitution declared (normalType (problemEquations problem) actual)
 
 {- Note [Rewrites from a variable]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -1189,17 +1271,17 @@ goalAutomaton limits problem root = rounds 0 Map.empty [root]
         | otherwise =
             eliminations
                 <> contradictions (equalityType left right)
-                <> [ transition (Use (ruleSource rule) (ruleName rule) (arguments rule substitution) direction) proofs
+                <> [ transition (Use (ruleSource rule) (useName rule substitution) (arguments rule substitution) direction) proofs
                    | rule <- rules
                    , (direction, substitution) <- usesAt problem rule (left, right)
                    , Just proofs <- [traverse (proofState substitution) (ruleProofs rule)]
                    ]
                 <> [ transition
-                        (Rewrite left path (ruleSource rule) (ruleName rule) (arguments rule substitution) direction)
+                        (Rewrite left path (ruleSource rule) (useName rule substitution) (arguments rule substitution) direction)
                         (proofs <> [equalityType left' right])
                    | (subterm, path, replace) <- subterms left
                    , rule <- rules
-                   , (direction, substitution, other) <- rewritesBy problem rule subterm
+                   , (direction, substitution, other) <- rewritesBy problem rule (indexAt path right) subterm
                    , Just proofs <- [traverse (proofState substitution) (ruleProofs rule)]
                    , let left' = normalForm equations (replace other)
                    , left' /= left
@@ -1240,21 +1322,25 @@ goalAutomaton limits problem root = rounds 0 Map.empty [root]
                , substitution <- applications component state
                , Just children <- [traverse (childState component substitution) [typ | Argument typ <- componentParameters component]]
                ]
-            <> [ transition (Transport (ruleSource rule) (ruleName rule) (arguments rule substitution) direction) (proofs <> [state'])
+            <> [ transition
+                    (Transport (ruleSource rule) (useName rule substitution) (arguments rule substitution) direction)
+                    (proofs <> [state'])
                | (subterm, replace) <- typeSubterms state
                , rule <- rules
-               , (direction, substitution, other) <- rewritesBy problem rule subterm
+               , (direction, substitution, other) <- rewritesBy problem rule Nothing subterm
                , Just proofs <- [traverse (proofState substitution) (ruleProofs rule)]
                , let state' = normalType equations (replace other)
                , state' /= state
                , all ((<= bound) . indexSize) (typeIndices state')
                ]
-            <> [ transition (Use InductionHypothesis (componentName component) choice Forward) children
-               | Just (Induction component clause _) <- [problemInduction problem]
+            <> [ transition
+                    (Use InductionHypothesis (typeApplied (componentName component) typeArguments substitution) choice Forward)
+                    children
+               | Just (Induction component clause _ typeArguments) <- [problemInduction problem]
                , isNothing (equalitySides (componentResult component))
                , substitution <- applications component state
                , choice <- inductionChoices component substitution clause
-               , decreases (map known choice) clause
+               , decreasesOn component (map known choice) clause
                , Just children <-
                     [ traverse
                         (childState component substitution)
@@ -1263,7 +1349,7 @@ goalAutomaton limits problem root = rounds 0 Map.empty [root]
                ]
             -- See Note [Mutual recursion].
             <> [ transition (Use InductionHypothesis (componentName component) choice Forward) children
-               | Just (Induction _ clause mutuals) <- [problemInduction problem]
+               | Just (Induction _ clause mutuals _) <- [problemInduction problem]
                , Mutual component calls <- mutuals
                , isNothing (equalitySides (componentResult component))
                , substitution <- applications component state
@@ -1389,8 +1475,11 @@ goalAutomaton limits problem root = rounds 0 Map.empty [root]
             Ordinary -> Child
         | slot <- ruleShape rule
         ]
-    proofState substitution typ =
-        uncurry equalityType <$> equalitySides (normalType equations (substituteType substitution typ))
+    -- A parameter of a dependent function type, as the hypothesis of the
+    -- induction hypothesis of congRename, is a child too: a Lambda proves it.
+    proofState substitution typ = case normalType equations (substituteType substitution typ) of
+        normal@(TCon "foreach" _) -> Just normal
+        normal -> uncurry equalityType <$> equalitySides normal
 
 {- Note [Witnesses]
 ~~~~~~~~~~~~~~~~~~~
@@ -1407,6 +1496,45 @@ A witness that is not a variable of the scope, as the VNil of
 Pair VNil (Pair xs Refl) or the call of Pair (size xs) (fromListVec xs), is
 not found.
 -}
+
+{- Note [Type arguments of a recursive call]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+GHC cannot infer a type argument of a function kind from an argument whose
+type applies it through a family: for the recursive call of
+
+    congRename :: forall m n (r1 :: Rename m n) (r2 :: Rename m n).
+                  RenEq r1 r2 -> foreach (t :: UTerm m) -> renameU r1 t :~: renameU r2 t
+    congRename eq (ULam b) = _
+
+the binding r1 := extU r1 needs r1' x ~ extU r1 x, which GHC does not
+solve. So a use of the induction hypothesis whose binding of a type
+variable is a call gets type applications, in the order of the
+definition's signature, up to the last such variable: a call is written in
+full, and another variable is a wildcard (congRename @_ @_ @(extU r1)
+@(extU r2) (\x -> congExt eq x) b). The host gives the type variables that a
+type application can give (inductionTypeArguments).
+-}
+
+{- | The name of a use of a rule, with type applications when a binding of a
+type variable is a call. See Note [Type arguments of a recursive call].
+-}
+useName :: Rule -> Substitution -> Name
+useName rule = typeApplied (ruleName rule) (ruleTypeArguments rule)
+
+{- | A name with type applications for the given type variables, up to the
+last one whose binding is a call: the call, or a wildcard. See Note [Type
+arguments of a recursive call].
+-}
+typeApplied :: Name -> [Name] -> Substitution -> Name
+typeApplied name variables substitution =
+    case [position | (position, Just (ICall _ _)) <- zip [0 :: Int ..] bindings] of
+        [] -> name
+        positions -> Text.unwords (name : map application (take (maximum positions + 1) bindings))
+  where
+    bindings = [Map.lookup variable (substitutionIndices substitution) | variable <- variables]
+    application binding = case binding of
+        Just value@(ICall _ _) -> "@" <> renderIndexAt 11 value
+        _ -> "@_"
 
 {- Note [Transport]
 ~~~~~~~~~~~~~~~~~~~~
@@ -1860,10 +1988,10 @@ recursive call].
 -}
 inductionCalls :: Problem -> [(Text, Type)]
 inductionCalls problem = case problemInduction problem of
-    Just (Induction component clause mutuals) ->
+    Just (Induction component clause mutuals _) ->
         [ (Text.unwords (componentName component : names), result)
         | (names, result) <- scopeCalls problem component
-        , decreases (map (Just . IVar) names) clause
+        , decreasesOn component (map (Just . IVar) names) clause
         ]
             <> [ (Text.unwords (componentName mutual : names), result)
                | Mutual mutual calls <- mutuals

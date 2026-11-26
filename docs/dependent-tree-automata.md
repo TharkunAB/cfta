@@ -9,8 +9,8 @@ hole of a function type, and gives a lambda. The example
 `cfta-proof-search` runs it on holes from HaskLib and PLFH. The plugin
 `Data.CFTA.GHC.Dependent` of `cfta-ghc` gives its candidates as fits for the
 typed holes of the fork, and GHC checks each candidate (see [The GHC
-host](#the-ghc-host)). Indices that only an argument fixes are not
-implemented.
+host](#the-ghc-host)). Indices that only an ordinary argument fixes are
+not implemented.
 The working name is Π tree automata, PiTA for short (see
 [Decisions](#decisions)).
 
@@ -282,6 +282,22 @@ is its own search in the refined problem:
 A nested search has a quarter of the states, so that the searches nest at
 most three deep.
 
+A recursive call can need a type argument that GHC does not infer. In the
+`ULam` clause of `congRename :: forall m n (r1 :: Rename m n) (r2 :: Rename m
+n). RenEq r1 r2 -> foreach (t :: UTerm m) -> renameU r1 t :~: renameU r2 t`,
+the induction hypothesis binds `r1 := extU r1`, and GHC does not solve `r1' x
+~ extU r1 x`. A use of the induction hypothesis whose binding of a type
+variable is a call writes type applications in the order of the signature,
+with a wildcard for the others. Its argument of a dependent function type is
+a child of the use, and a lambda proves it. A rewrite takes a binding that
+the matched subterm does not give from the right side of the goal at the
+same position, and a variable that only the type of a dependent parameter
+has (the `m` of `t :: UTerm m`) takes its binding from the type of the
+binding (`b :: UTerm ('Succ m)`). The termination check leaves out the
+parameters of a dependent function type, which have no structural order:
+
+    case congRename @_ @_ @(extU r1) @(extU r2) (\x -> congExt eq x) b of Refl -> Refl
+
 An argument of a function type whose argument is not an equality and has a
 value gets a lambda: the argument is a new variable of the scope, or a pair
 gives a variable for each field, and the body is a nested search for the
@@ -517,12 +533,14 @@ were the book's own proof. Lambda goals (see [The GHC host](#the-ghc-host))
 add the fit `lengthReverse` of `lengthReverseLaw = _`, the book's proof.
 Retained matches (see [The GHC host](#the-ghc-host)) add the `UApp` clauses
 of `congRename` and `congSubst`, as `case congRename eq l of Refl -> case
-congRename eq r of Refl -> Refl`:
+congRename eq r of Refl -> Refl`. Type arguments of recursive calls add their
+`ULam` clauses and `renameCompEq`, as `case congRename @_ @_ @(extU r1)
+@(extU r2) (\x -> congExt eq x) b of Refl -> Refl`:
 
 | part | holes | fits | the book's proof |
 | --- | --- | --- | --- |
 | 1 | 168 | 158 | 115 |
-| 2 | 109 | 91 | 61 |
+| 2 | 109 | 94 | 61 |
 | 3 | 14 | 11 | 10 |
 
 `cfta-ghc/test/dependent/evaluate.sh` is the evaluation (see [Building on
@@ -539,14 +557,13 @@ chapters of Part 2 that GHC reported on `7fd0ca5ce2`. BigStep,
 Substitution, and Part 3 were a held-out test until Wave 12: of the 248
 holes, with the plugin at `48dc9fce3`, before the changes since then,
 BigStep got 10 of 12, Substitution 11 of 23, and Part 3 10 of 14. Of the
-291 holes, they now get 12 of 12, 15 of 30, and 11 of 14.
+291 holes, they now get 12 of 12, 18 of 30, and 11 of 14.
 
-The 31 misses:
+The 28 misses:
 
 * Hypotheses of a dependent function type as parameters of the hole's
-  definition (`renameCompEq`, `renameSubst`, `subSub`, `subSubW`, and the
-  `ULam` clauses of `congRename` and `congSubst`): the recursive call needs
-  type arguments that GHC does not infer (`@(extU r1)`).
+  definition (`renameSubst`, `subSub`, `subSubW`): the search finds no
+  candidate.
 * The book's proof calls a lemma with type arguments, as
   `membershipRoundTrip @p @d r` (`substitution`, `substCommute`,
   `substSingleAsCons`, `commuteAt`, `extsSeqAt`, `extsRenSeqAt`,
@@ -564,8 +581,8 @@ The 31 misses:
   (`swapTyping`), and three single-clause proofs of Substitution with a case
   inside (`subId`, `renSubst`, `substRename`).
 
-The first version of the evaluation did not have 15 of these misses. For
-each of the 15, the plugin's `debug` option shows that the goal translates,
+The first version of the evaluation did not have 13 of these misses. For
+each of them, the plugin's `debug` option shows that the goal translates,
 that GHC rejects no candidate, and that the search ends after one to five
 states with no candidate.
 
@@ -599,12 +616,13 @@ toFrom) = _`, whose fields have such types.
 | signature | holes | fits | the library's proof |
 | --- | --- | --- | --- |
 | mentions `:~:` | 156 | 153 | 141 |
-| mentions `foreach`, not `:~:` | 48 | 34 | 28 |
+| mentions `foreach`, not `:~:` | 48 | 35 | 28 |
 | other | 180 | 160 | 117 |
 
-Two holes reach the limit of 120 s of CPU time: `zipVec (VCons x xs)
-(VCons y ys) = _`, and `decLE (Succ m) (Succ n) = _` since retained
-matches give it the induction hypothesis on both arguments.
+One hole reaches the limit of 120 s of CPU time, `zipVec (VCons x xs)
+(VCons y ys) = _`. `decLE (Succ m) (Succ n) = _` comes close to it: retained
+matches give it the induction hypothesis on both arguments, and its first
+search reaches the limit of 2000 states.
 
 Not yet done:
 
@@ -632,7 +650,9 @@ Each step is one change that can be reviewed:
    of the branch.
 4. Partly done. Goals of relations and vectors: component applications,
    transport, splits on evidence with refined indices, and the induction
-   hypothesis on ordinary arguments. Left: an index that only an argument
+   hypothesis on ordinary arguments. An index that only the type of a
+   dependent argument fixes, as the `m` of the induction hypothesis of
+   `congRename`, is done. Left: an index that only an ordinary argument
    fixes (`vappend (VCons x VNil) ys` at `Vec a ('Succ n)`), and the rule
    that a program uses each argument once.
 5. Done. The GHC host: the plugin `Data.CFTA.GHC.Dependent`, which checks

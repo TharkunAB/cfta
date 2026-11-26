@@ -125,7 +125,7 @@ import GHC.Tc.Types.Constraint (
     mkNonCanonical,
  )
 import GHC.Tc.Types.CtLoc (ctLocEnv, ctl_bndrs, ctl_ctxt)
-import GHC.Tc.Types.ErrCtxt (HsCtxt (ExprCtxt, MatchInCtxt))
+import GHC.Tc.Types.ErrCtxt (HsCtxt (ExprCtxt, MatchInCtxt), UserTypeCtxt (FunSigCtxt))
 import GHC.Tc.Types.Origin (SkolemInfoAnon (SigSkol))
 import GHC.Tc.Utils.Env (tcExtendIdEnv, tcExtendNameTyVarEnv, tcLookup)
 import GHC.Tc.Utils.Monad (
@@ -184,6 +184,7 @@ import GHC.Types.Var (
     binderVar,
     isCoVar,
     isId,
+    isSpecifiedForAllTyFlag,
     isVisibleForAllTyFlag,
     isVisibleFunArg,
     varType,
@@ -329,6 +330,13 @@ proofs options candidates hole = case th_hole hole of
                     , contextMutual = [(name, typ, sites) | (name, typ) <- typed, Just sites <- [lookup name mutual]]
                     , contextLambda = []
                     , contextMatches = Map.fromList (caseRefinements (ctl_ctxt environment))
+                    , contextSignature =
+                        listToMaybe
+                            [ signature
+                            | implication <- th_implics hole
+                            , SigSkol (FunSigCtxt name _) signature _ <- [ic_info implication]
+                            , Just (nameOf name) == fmap nameOf function
+                            ]
                     }
             problem = holeProblem context
             -- See Note [Lambda goals].
@@ -671,7 +679,8 @@ definition, with their types and their calls of it (see Note [Mutual
 recursion] in Data.CFTA.Gen.Synthesis.Dependent), and the binders of a
 lambda around the fits (see Note [Lambda goals]), and the values of the
 clause's variables from the enclosing case alternatives (see Note [Retained
-matches]).
+matches]), and the signature of the definition, from the implication of its
+skolems.
 -}
 data Context = Context
     { contextGoal :: Type
@@ -684,6 +693,7 @@ data Context = Context
     , contextMutual :: [(Text, Type, [[Maybe (Int, Bool)]])]
     , contextLambda :: [Text]
     , contextMatches :: Map.Map Text Index
+    , contextSignature :: Maybe Type
     }
 
 {- Note [Tidied holes]
@@ -956,6 +966,9 @@ holeProblem context = do
                     , Just mutual <- [componentOf name' typ']
                     , all ((== length arguments) . length) sites
                     ]
+                    -- The definition's type can be its monomorphic one, so
+                    -- the order of the type variables is the signature's.
+                    (specifiedVariables (fromMaybe typ (contextSignature context)))
                 )
         sources =
             contextGoal context
@@ -996,6 +1009,14 @@ holeProblem context = do
     parameterType parameter = case parameter of
         Foreach _ typ -> typ
         Argument typ -> typ
+    -- The type variables that a type application gives, in order. See
+    -- Note [Type arguments of a recursive call] in
+    -- Data.CFTA.Gen.Synthesis.Dependent.
+    specifiedVariables typ = case typ of
+        ForAllTy _ (Bndr variable flag) body
+            | isSpecifiedForAllTyFlag flag -> nameOf variable : specifiedVariables body
+            | otherwise -> specifiedVariables body
+        _ -> []
     functionArguments typ = case typ of
         Dependent.TCon "->" [argument, result] -> argument : functionArguments result
         _ -> []
