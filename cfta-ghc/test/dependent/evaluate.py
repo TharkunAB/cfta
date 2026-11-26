@@ -40,6 +40,7 @@ import os
 import re
 import resource
 import shutil
+import signal
 import subprocess
 import sys
 
@@ -221,14 +222,19 @@ def run_hole(task):
     ]
     # The CPU time of the children: the descendants that they wait for are in it.
     before = resource.getrusage(resource.RUSAGE_CHILDREN)
+    # A session of its own, so that a stalled hole's GHC stops with cabal and
+    # does not write to the worker's build directory later.
+    run = subprocess.Popen(
+        ["bash", "-c", f'ulimit -v 8000000 -t {CPU_LIMIT}; exec "$@"', "bash"] + command,
+        cwd=CFTA, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+        env=dict(os.environ, LC_ALL="C.UTF-8"), start_new_session=True,
+    )
     try:
-        run = subprocess.run(
-            ["bash", "-c", f'ulimit -v 8000000 -t {CPU_LIMIT}; exec "$@"', "bash"] + command,
-            cwd=CFTA, capture_output=True, text=True, timeout=WALL_LIMIT,
-            env=dict(os.environ, LC_ALL="C.UTF-8"),
-        )
-        messages, status = run.stdout + run.stderr, "ran"
+        stdout, stderr = run.communicate(timeout=WALL_LIMIT)
+        messages, status = stdout + stderr, "ran"
     except subprocess.TimeoutExpired:
+        os.killpg(run.pid, signal.SIGKILL)
+        run.communicate()
         messages, status = "", "stalled"
     after = resource.getrusage(resource.RUSAGE_CHILDREN)
     seconds = after.ru_utime + after.ru_stime - before.ru_utime - before.ru_stime

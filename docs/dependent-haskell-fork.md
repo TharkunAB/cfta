@@ -94,9 +94,12 @@ cfta-generator/examples/dependent-haskell/check.sh
 `cfta-ghc/test/dependent/evaluate.sh` punches a hole into each clause of the
 proofs of the given modules, compiles each copy with the plugin, and records
 the plugin's fits. A proof is a definition whose signature mentions `:~:`.
-The corpus is the PLFH copy of the fork's documentation by default.
-`evaluate.py` gives the variables that select another corpus, as
-dependent-base:
+The corpus is the PLFH copy of the fork's documentation by default, with
+HaskLib. The results in [Dependent tree automata](dependent-tree-automata.md)
+come from a copy of that documentation at `85e78c2779` (`PITA_DOCS`). Since
+then, PLFH imports modules of dependent-base, and the default source
+directories do not have them. `evaluate.py` gives the variables that select
+another corpus, as dependent-base:
 
 ```sh
 PITA_TREE=~/Code/dependent-base/src PITA_INCLUDE= PITA_MODE=O0 PITA_KIND=all \
