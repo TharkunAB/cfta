@@ -88,3 +88,25 @@ Cabal does not build these modules. Run the script after a wave updates
 ```sh
 cfta-generator/examples/dependent-haskell/check.sh
 ```
+
+## Evaluating the plugin on a corpus
+
+`cfta-ghc/test/dependent/evaluate.sh` punches a hole into each clause of the
+proofs of the given modules, compiles each copy with the plugin, and records
+the plugin's fits. A proof is a definition whose signature mentions `:~:`.
+The corpus is the PLFH copy of the fork's documentation by default.
+`evaluate.py` gives the variables that select another corpus, as
+dependent-base:
+
+```sh
+PITA_TREE=~/Code/dependent-base/src PITA_INCLUDE= PITA_MODE=O0 PITA_KIND=all \
+    cfta-ghc/test/dependent/evaluate.sh OUT_DIR Data/Nat/Dependent/Properties.hs ...
+```
+
+The script queues the evaluation as one job of the shared pueue group `ghc`
+(`ghc-build-job`), and prints the job's id. Four workers compile the holes
+inside the job's memory cap and CPUs. The queue stops the job's slice while
+other groups have work, so the time limit of a hole is 120 s of CPU time and
+not of wall-clock time. `evaluate.py` does not run outside a job. The job
+uses the plugin of the build when it starts: build the plugin before you
+queue the job, and queue the next build with `--after` the job's id.
