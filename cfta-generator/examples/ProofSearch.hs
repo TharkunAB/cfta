@@ -860,12 +860,12 @@ listHoles =
         "foldrPlusSeed"
         [cons (var "x") (var "xs"), var "z"]
         [("x", nat), ("xs", natList), ("z", nat)]
-        (Among "trans (cong @(plus x) (foldrPlusSeed xs z)) (sym (plusAssoc x (foldr plus Zero xs) z))")
+        (Among "trans (cong (plus x) (foldrPlusSeed xs z)) (sym (plusAssoc x (foldr plus Zero xs) z))")
     , listClause
         "foldrPlusAppend"
         [cons (var "x") (var "xs"), var "ys"]
         [("x", nat), ("xs", natList), ("ys", natList)]
-        (Among "trans (cong @(plus x) (foldrPlusAppend xs ys)) (sym (plusAssoc x (foldr plus Zero xs) (foldr plus Zero ys)))")
+        (Among "trans (cong (plus x) (foldrPlusAppend xs ys)) (sym (plusAssoc x (foldr plus Zero xs) (foldr plus Zero ys)))")
     , listClause
         "revAppend"
         [var "xs", var "ys"]
@@ -907,7 +907,7 @@ wideHoles =
         "foldrPlusAppend"
         [cons (var "x") (var "xs"), var "ys"]
         [("x", nat), ("xs", natList), ("ys", natList)]
-        (Among "trans (cong @(plus x) (foldrPlusAppend xs ys)) (sym (plusAssoc x (foldr plus Zero xs) (foldr plus Zero ys)))")
+        (Among "trans (cong (plus x) (foldrPlusAppend xs ys)) (sym (plusAssoc x (foldr plus Zero xs) (foldr plus Zero ys)))")
     ]
   where
     library = plfhLemmas <> listLemmas

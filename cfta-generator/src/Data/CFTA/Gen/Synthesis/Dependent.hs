@@ -496,10 +496,10 @@ data Limits = Limits
     deriving (Show)
 
 {- | Two thousand states, four more nodes, two more steps, five hundred
-derivations, and a cong whose function is a type argument.
+derivations, and a cong whose function is a visible argument.
 -}
 defaultLimits :: Limits
-defaultLimits = Limits{limitStates = 2000, limitSlack = 4, limitCostSlack = 2, limitDerivations = 500, limitVisibleCong = False}
+defaultLimits = Limits{limitStates = 2000, limitSlack = 4, limitCostSlack = 2, limitDerivations = 500, limitVisibleCong = True}
 
 -- | The direction in which a derivation uses an equation.
 data Direction = Forward | Backward
@@ -1557,22 +1557,24 @@ proofs with trans, sym, and cong for this reason.
 So each derivation also has a term form, which follows its steps: a backward
 use is `sym` of the use, a Trans is `trans` of its children, and a Cong at the
 last argument of its head is `cong` with the head and the other arguments as
-a type application, as `cong @(plus x)`. A Cong at another argument is a
-match on its child, `(case p of Refl -> Refl)`, at the type of the Cong. The
-type application writes the index terms of the head as types: a constructor
-has a tick, and a list is a promoted list. The cong of PLFH takes the
-function as a visible argument (forall (f :: a -> b) -> ...), so for it the
-term form writes the head as a term, as `cong (plus x)`. The host knows the
-cong in scope and sets limitVisibleCong. The term form does not try both:
-GHC can loop on a visible argument to HaskLib's cong (entry 11 of the fork's
-pita-notes.md).
+its first argument, as `cong (plus x)`. A Cong at another argument is a
+match on its child, `(case p of Refl -> Refl)`, at the type of the Cong.
+
+The cong of dependent-base and of PLFH takes the function as a visible
+argument (forall (f :: a -> b) -> ...), so the term form writes the head as
+a term. A cong can also take the function as a type argument; for it, the
+term form writes the head as a type application, as `cong @(plus x)`, with
+the index terms of the head as types: a constructor has a tick, and a list
+is a promoted list. The host knows the cong in scope and sets
+limitVisibleCong. The term form does not try both forms, because GHC rejects
+one of them, and each candidate costs a check.
 -}
 
 {- | A derivation as a Haskell term with trans, sym, and cong. See Note
 [Writing a proof as a term].
 -}
 renderTerm :: Derivation -> Text
-renderTerm = renderTermWith False
+renderTerm = renderTermWith True
 
 {- | A derivation as a Haskell term, with the function of cong as a visible
 argument when the flag is set. See Note [Writing a proof as a term].
