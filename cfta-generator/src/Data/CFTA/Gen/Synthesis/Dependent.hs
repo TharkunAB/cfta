@@ -1587,7 +1587,8 @@ type variable:
                       RenEq r1 r2 -> foreach (t :: UTerm m) -> renameU r1 t :~: renameU r2 t
 
     (RenEq r1 r2 is foreach (x :: Fin m) -> r1 x :~: r2 x): GHC infers a
-    binding to a variable from eq :: RenEq r1 r2, but not a binding to a call.
+    binding to a variable from eq :: RenEq r1 r2, but not always a binding
+    to a call.
     The recursive call of congRename eq (ULam b) = _ binds r1 := extU r1, and
     GHC does not solve r1' x ~ extU r1 x.
   * Only inside the arguments of calls, as the r of
@@ -1619,7 +1620,8 @@ data Occurrence
       Inside
     | -- | As the head of a call, and not directly.
       Head
-    | Directly
+    | -- | Outside the arguments of calls.
+      Directly
     deriving (Eq, Ord, Show)
 
 {- | The type variables of a component that a type application gives, in
