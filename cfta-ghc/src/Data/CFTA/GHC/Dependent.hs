@@ -71,7 +71,7 @@ import GHC.Core.Coercion.Axiom (
 import GHC.Core.ConLike (ConLike (RealDataCon))
 import GHC.Core.DataCon (dataConTyCon)
 import GHC.Core.FamInstEnv (normaliseType)
-import GHC.Core.Predicate (EqRel (NomEq), Pred (ClassPred, EqPred), classifyPredType)
+import GHC.Core.Predicate (EqRel (NomEq), Pred (ClassPred, EqPred), classifyPredType, isEqualityClass)
 import GHC.Core.Reduction (reductionReducedType)
 import GHC.Core.TyCo.Compare (eqType)
 import GHC.Core.TyCo.Rep (Type (..))
@@ -878,7 +878,8 @@ problem of Data.CFTA.Gen.Synthesis.Dependent:
 
 Invisible arguments (the kind of :~:, the element type of size) do not
 translate: the search finds them again by unification. A class constraint
-of a component does not translate either: GHC solves it at the use.
+of a component does not translate either: GHC solves it at the use. A
+component with an equality constraint (~) does not translate.
 -}
 
 -- | The problem of a hole, or 'Nothing' when the goal does not translate. See Note [A hole as a problem].
@@ -1290,7 +1291,11 @@ componentWith named name typ = do
                 pure (Argument typ' : parameters, result')
             -- GHC solves a class constraint at the use, as the DecEq a of
             -- decEq :: DecEq a => foreach (x :: a) (y :: a) -> Dec (x :~: y).
-            | ClassPred _ _ <- classifyPredType argument -> parametersOf result
+            -- An equality constraint (~, ~~, Coercible) has information for
+            -- the search, so it does not translate.
+            | ClassPred cls _ <- classifyPredType argument
+            , not (isEqualityClass cls) ->
+                parametersOf result
             | otherwise -> Nothing
         ForAllTy{} -> Nothing
         _ -> Just ([], t)
