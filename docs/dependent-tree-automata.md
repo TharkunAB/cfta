@@ -83,6 +83,7 @@ argument.
 | Flatt et al., *Small Proofs from Congruence Closure*, FMCAD 2022 | A proof of `a = b` is a path in a spanning tree of the e-class. Each edge has a justification: an input equality, or a congruence of children. The DAG size of a proof is the number of distinct input equalities. |
 | Janjić, *Program synthesis with dependent types*, TU Delft MSc thesis, 2024 | A search branch keeps its unsolved unification constraints. After each refinement, the search runs unification on them again. It prunes the branch at a violation and solves metavariables when a constraint becomes solvable. |
 | Agsy, Mimer (Agda), Lean `exact?`, Aesop | The host's unifier and conversion check decide each candidate. Lean selects the candidate lemmas by the head of their conclusion before the check. (From summaries, not read in full.) |
+| Mimer (`Agda/Mimer/Mimer.hs`, Agda 2.8), Idris 2 expression search (`TTImp/Interactive/ExprSearch.idr`, `Core/AutoSearch.idr`), Norman and Avigad, *Canonical for Automated Theorem Proving in Lean*, ITP 2025 | Read on 2026-11-27. Each makes a metavariable for each argument of a head symbol and solves it by unification. Idris 2 searches the explicit arguments from right to left, because a later argument can solve an earlier one. The witnesses of this design are a restricted form of that: a function or a variable of the scope of the witness's type, or the other side of an equality argument. Mimer does no case split (its source has a TODO). Idris 2 splits only in a helper definition that it generates. The files read show no split inside a lambda, so the LambdaSplit of this design has no model in them. Mimer orders its search by the sum of the costs of the components. Canonical uses iterative deepening on an entropy bound. |
 
 These searches found no tree automaton or e-graph for proof search with Π
 types. The closest is Rand et al. (EGRAPHS 2024). It encodes a Coq library
@@ -478,9 +479,9 @@ has, as a negation, keeps its fits.
 | equations | the branches of the axioms of the closed families that the problem reaches: a promoted constructor in a left side is a constructor pattern, a variable a variable pattern. A family with a branch that does not translate has no equations |
 | schemes | the kinds of the families, and the types of the promoted constructors |
 | datatypes | the data constructors of each data type that the problem reaches |
-| scope and hypotheses | the local variables of the hole (`ctl_bndrs` of the hole's location): a variable of an equality type is a hypothesis, and another variable is in the scope. A dependent function type is a type constructor `foreach` with its binder, the binder's type, and the body, so that a variable of such a type is in the scope and is a component too. A variable of a variable pattern on a `foreach` argument is not in the binder stack, and the goal has a copy of it: the plugin finds it by its name. The binder stack can also hold the top-level definitions of the module, with their polymorphic types (seen on `7fd0ca5ce2`). Such a type does not translate, and the definition is a component, from GHC's candidates. At a hole whose type is a type variable, GHC gives only the local variables (entry 13), and the plugin adds the global names of the module's scope. Another local variable whose type does not translate, as a hypothesis `gf :: foreach (x :: a) -> g (f x) :~: x` or a function `g :: foreach (x :: a) -> b x -> c x`, is a component with the hole's names, whatever its result |
+| scope and hypotheses | the local variables of the hole (`ctl_bndrs` of the hole's location): a variable of an equality type is a hypothesis, and another variable is in the scope. A dependent function type is a type constructor `foreach` with its binder, the binder's type, and the body, so that a variable of such a type is in the scope and is a component too. A polymorphic type inside a type, as the `f :: forall x. p x -> q x` of `mapAll`, is a type constructor `forall` with its binder and the body, in the same way. A section of the equality, as the `(:~:) x` of `In x xs = Any ((:~:) x) xs`, is the index term `ICon ":~:" [x]`, and the normal form of a type writes `ICon ":~:" [x, y]` as the equality `x :~: y`. A numeral at a Peano type, as the `1` of `foldr times 1 xs`, is the family application `FromNatural Nat 1` in the type of a variable or a candidate, and the plugin normalises such a type with the family instances. A variable of a variable pattern on a `foreach` argument is not in the binder stack, and the goal has a copy of it: the plugin finds it by its name. The binder stack can also hold the top-level definitions of the module, with their polymorphic types (seen on `7fd0ca5ce2`). Such a type does not translate, and the definition is a component, from GHC's candidates. At a hole whose type is a type variable, GHC gives only the local variables (entry 13), and the plugin adds the global names of the module's scope. Another local variable whose type does not translate, as a hypothesis `gf :: foreach (x :: a) -> g (f x) :~: x` or a function `g :: foreach (x :: a) -> b x -> c x`, is a component with the hole's names, whatever its result |
 | givens | the equalities of a match on evidence (`m ~ 'Succ m1` for `leAntisym (SleS p) (SleS q) = _`), and of the context of a constructor (`lookupEnv e x ~ 'MkClos m d`, of the class `~`), unified, and substituted in the goal and in the types of the local variables. A call has one value: two givens with equal calls unify their other sides |
-| components | GHC's candidates of the hole whose types translate and whose results are an equality, have the type constructor of the goal, or are a data type with no constructors (`Void`). Not components: the local variables, the definition that holds the hole, the definitions of the module that use it (from the module's definitions and uses, `tcg_dus`), because a fit that uses one can loop (such a definition can be a recursive call through its body instead, see above), and equalities between two variables from equalities only (`Refl`, `sym`, `trans`), because the search has these steps itself |
+| components | GHC's candidates of the hole whose types translate and whose results are an equality, have the type constructor of the goal, or are a data type with no constructors (`Void`). A class constraint of a candidate's type does not translate, because GHC solves it at the use (`decEq :: DecEq a => foreach (x :: a) (y :: a) -> Dec (x :~: y)`). Not components: the local variables, the definition that holds the hole, the definitions of the module that use it (from the module's definitions and uses, `tcg_dus`), because a fit that uses one can loop (such a definition can be a recursive call through its body instead, see above), and equalities between two variables from equalities only (`Refl`, `sym`, `trans`), because the search has these steps itself |
 | induction | the definition that holds the hole and the patterns of its clause. When the fork writes the clauses as one clause with a case on each `foreach` argument (entry 10), the case alternatives around the hole give the arguments of the source clause, as `UApp l r` for `congRename eq t` with `case t of UApp l r -> _`. GHC 10.1 keeps the renamed `Match` of the clause in the error context of the hole's location (`MatchInCtxt`), so the plugin needs no source lookup. A wildcard is the variable `_`, as the hole's type names the binder of a wildcard on a `foreach` argument. The other definitions of the hole's cycle, with their calls of the hole's definition from the renamed source of the module (`keepRenamedSource`), are recursive calls through their bodies |
 
 The plugin is in an `OPTIONS_GHC` pragma of the module with the holes.
@@ -535,12 +536,27 @@ Retained matches (see [The GHC host](#the-ghc-host)) add the `UApp` clauses
 of `congRename` and `congSubst`, as `case congRename eq l of Refl -> case
 congRename eq r of Refl -> Refl`. Type arguments of recursive calls add their
 `ULam` clauses and `renameCompEq`, as `case congRename @_ @_ @(extU r1)
-@(extU r2) (\x -> congExt eq x) b of Refl -> Refl`:
+@(extU r2) (congExt eq) b of Refl -> Refl`. That gave 263 fits. The changes
+of the round of 2026-11-27 add nine fits, and no hole loses its fit:
+
+* A hypothesis of a dependent function type of a lemma, as the
+  `SubEq s1 s2` of `congSubst`, is a child proof. With type arguments of
+  lemma uses where GHC cannot infer them, this adds four proofs of
+  Substitution, as `subSub tw uw m` for `subSubW tw uw (MkHasTerm m) = _`
+  and `congSubst @_ @_ @(singleSubstU w) @(consSubst w ids)
+  (singleAsConsAt @_ @w) b` for `substSingleAsCons b = _`.
+* A witness that an equality fixes adds `Pair (plus m n) Refl` for
+  `plusExists m n = _`, the book's proof.
+* Sections of the equality add `No (\case {})` for `decIn _ _ [] = _`, the
+  book's proof. Splits on the decisions of the parts, with lambdas that
+  split inside a negation, add the step case of `decIn`.
+* Numerals of a Peano type give `foldrTimesSeed` and `foldrTimesAppend`
+  their induction hypothesis, and that adds their step cases.
 
 | part | holes | fits | the book's proof |
 | --- | --- | --- | --- |
-| 1 | 168 | 158 | 115 |
-| 2 | 109 | 94 | 61 |
+| 1 | 168 | 163 | 117 |
+| 2 | 109 | 98 | 61 |
 | 3 | 14 | 11 | 10 |
 
 `cfta-ghc/test/dependent/evaluate.sh` is the evaluation (see [Building on
@@ -557,34 +573,26 @@ chapters of Part 2 that GHC reported on `7fd0ca5ce2`. BigStep,
 Substitution, and Part 3 were a held-out test until Wave 12: of the 248
 holes, with the plugin at `48dc9fce3`, before the changes since then,
 BigStep got 10 of 12, Substitution 11 of 23, and Part 3 10 of 14. Of the
-291 holes, they now get 12 of 12, 18 of 30, and 11 of 14.
+291 holes, they now get 12 of 12, 22 of 30, and 11 of 14.
 
-The 28 misses:
+The 19 misses:
 
-* Hypotheses of a dependent function type as parameters of the hole's
-  definition (`renameSubst`, `subSub`, `subSubW`): the search finds no
-  candidate.
-* The book's proof calls a lemma with type arguments, as
-  `membershipRoundTrip @p @d r` (`substitution`, `substCommute`,
-  `substSingleAsCons`, `commuteAt`, `extsSeqAt`, `extsRenSeqAt`,
-  `witnessRoundTrip`, and the `There` clause of `membershipRoundTrip`).
-* The book's proof matches on the result of a lemma with an existential
-  field (`anyRoundTrip`, `toFromDoubleOne`, `uniqueNormalForm`), or on an
-  equality field (the `Here` clause of `membershipRoundTrip`).
-* `foldrTimesSeed` and `foldrTimesAppend`: the book's proofs are terms of
-  `cong (times x)` and `timesAssoc`, as for `foldrPlusSeed`, but the search
-  ends after two states. The cause is not known.
+* Eight proofs of Substitution: `subId`, `renameSubst`, `subSub`,
+  `extsSeqAt`, `extsRenSeqAt`, `commuteAt`, `substCommute`, and
+  `substitution`. The `ULam` branch of `subId` needs a rewrite by
+  `congSubst` from `substU (extsU ids) b` to `substU s2 b`, and only the
+  proof of its hypothesis, `extsIds`, fixes `s2 := ids`. A rewrite gets the
+  bindings of the other side only from the right side of the goal. The
+  causes of the others are not yet known. `substitution` takes 50 s of CPU
+  time.
+* Four proofs of AnyWitnessIso: the book's proofs need the type argument
+  `@p` (`membershipRoundTrip @p @d r`), and only a kind fixes `p`. Kinds do
+  not translate.
 * Splits three levels deep (`decEqTy (TArr a1 a2) b`, `subInvDist`), a cycle
   of more than two definitions (`subInvJoinR1` and `subInvJoinR2` through
-  `subInv`), a function argument with `foreach` parameters (`decIn`, two
-  clauses), a witness of a Sigma type (`plusExists`), a `where` definition
-  (`swapTyping`), and three single-clause proofs of Substitution with a case
-  inside (`subId`, `renSubst`, `substRename`).
-
-The first version of the evaluation did not have 13 of these misses. For
-each of them, the plugin's `debug` option shows that the goal translates,
-that GHC rejects no candidate, and that the search ends after one to five
-states with no candidate.
+  `subInv`), a `where` definition (`swapTyping`), and matches on the result
+  of a lemma with an existential field (`toFromDoubleOne`,
+  `uniqueNormalForm`).
 
 An evaluation of dependent-base (`3431c94`) punches a hole into each clause
 of each definition with a signature: 384 holes, in 20 modules. The modules
@@ -611,18 +619,49 @@ relevant. The hole's type is a type variable, so GHC gives the plugin only
 the local candidates (entry 13), and the plugin adds the global names.
 Dependent function types in the search add one fit, the library's own
 proof `MkIso from to toFrom fromTo` for `isoSym (MkIso to from fromTo
-toFrom) = _`, whose fields have such types.
+toFrom) = _`, whose fields have such types. That gave 348 fits. The changes
+of the round of 2026-11-27 add 19 fits, and no hole loses its fit:
+
+* Functions as the witnesses of a dependent parameter of a function type
+  add eight isomorphism records, six of them the library's proof, as
+  `MkIso swapEither swapEither swapEitherInvolutive swapEitherInvolutive`
+  for `sumCommIso = _`.
+* A witness that an equality fixes adds `Reveal (f x) Refl` for
+  `inspect f x = _`, the library's proof.
+* Sections of the equality add `No (\case {})` for `decElem _ [] = _` and
+  the two clauses of `lookupAll` with an `Elem` argument, as `case ix of {}`.
+* Polymorphic types inside types add the step cases of `mapAll` and
+  `mapAny`, as `AllCons (f px) (mapAll f pxs)`.
+* Splits on the decisions of the parts, with lambdas that split inside a
+  negation, add `decOr`, `decAll`, `decAny`, and `decElem`, as
+  `No (\x -> case x of { Left x1 -> notP x1; Right x1 -> notQ x1 })` for
+  `decOr (No notP) (No notQ) = _`. Class constraints do not translate, so
+  `decEq` is a component, and `decElem` has its induction hypothesis.
+* Type applications of the variables of a section give
+  `AllCons (f @x (Here Refl)) (tabulateAll xs (\x' -> f (There x')))` for
+  `tabulateAll (x : xs) f = _`, the library's proof up to the name of a
+  variable.
 
 | signature | holes | fits | the library's proof |
 | --- | --- | --- | --- |
 | mentions `:~:` | 156 | 153 | 141 |
-| mentions `foreach`, not `:~:` | 48 | 35 | 28 |
-| other | 180 | 160 | 117 |
+| mentions `foreach`, not `:~:` | 48 | 41 | 30 |
+| other | 180 | 173 | 127 |
+
+The 17 misses: witnesses that only the derivation of a later argument fixes
+(`packListVec`, `mapSigma`, and both clauses of `splitAtAppendVec`),
+isomorphisms whose functions have no equations or are compositions
+(`isoRefl` with the `id` of base, `isoTrans`), heterogeneous equality
+(`appendVecNilR`, `appendVecAssoc`), number literals as results
+(`natToInt`, `natToInteger`, `finToInt`), pairs (both clauses of
+`splitAllAppend`), `shuntAppend`, `zipVec` at the time limit, and `rewrite`
+and `withEquality`, whose definition is `gcastWith`.
 
 One hole reaches the limit of 120 s of CPU time, `zipVec (VCons x xs)
-(VCons y ys) = _`. `decLE (Succ m) (Succ n) = _` comes close to it: retained
-matches give it the induction hypothesis on both arguments, and its first
-search reaches the limit of 2000 states.
+(VCons y ys) = _`. `decLE (Succ m) (Succ n) = _` comes close to it (93 s):
+retained matches give it the induction hypothesis on both arguments, its
+first search reaches the limit of 2000 states, and the splits on the
+decisions of the parts add searches.
 
 Not yet done:
 
@@ -660,10 +699,14 @@ Each step is one change that can be reviewed:
    and lambdas at holes of a function type (see The GHC host).
 6. Partly done. Decisions and negations: types with no value, calls of
    lemmas with such a result type, matches on `Refl`, variables of function
-   types, splits on a recursive call, and a recursive call through another
-   definition (a cycle of two). Left: a function argument with `foreach`
-   parameters (`decIn decEq`), a witness of a Sigma type (`Pair (plus m n)
-   Refl`), parameters of a dependent function type, and longer cycles.
+   types, splits on a recursive call and on the decisions of the parts
+   (`case decP x of ...`), lambdas that split on their argument inside a
+   negation, a recursive call through another definition (a cycle of two),
+   function arguments with `foreach` parameters (`decIn decEq`), witnesses of
+   a Sigma type that an equality fixes (`Pair (plus m n) Refl`), and
+   parameters of a dependent function type. Left: witnesses that only a
+   later argument's derivation fixes (`Pair (size xs) (fromListVec xs)`,
+   `Pair (f x) (g x px)`), and longer cycles.
 
 The checker of the example uses the same normal forms as the automaton, so
 it tests only the bookkeeping of the automaton. The plugin's check

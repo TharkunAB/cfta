@@ -77,7 +77,14 @@ of `ForallT`.
 `cfta-ghc/test/dependent/check.sh` runs the plugin on the holes of
 `PiTAHoles.hs` and `PiTANoRefl.hs`, compares the fits with a golden file,
 and compiles each module with the first fits in place of the holes. The
-modules import dependent-base from its checkout (`~/Code/dependent-base`).
+modules import dependent-base from its checkout (`~/Code/dependent-base`),
+or from the source directory `PITA_BASE`. Other work changes the checkout,
+so use a copy at a fixed revision when the checkout does not compile:
+
+```sh
+git -C ~/Code/dependent-base archive 3431c94 | tar -x -C COPY
+PITA_BASE=COPY/src cfta-ghc/test/dependent/check.sh
+```
 
 `cfta-generator/examples/dependent-haskell/` has the first candidates of
 `cfta-proof-search` as the bodies of their definitions, and `check.sh`
@@ -112,4 +119,9 @@ inside the job's memory cap and CPUs. The queue stops the job's slice while
 other groups have work, so the time limit of a hole is 120 s of CPU time and
 not of wall-clock time. `evaluate.py` does not run outside a job. The job
 uses the plugin of the build when it starts: build the plugin before you
-queue the job, and queue the next build with `--after` the job's id.
+queue the job, and queue the next build with `--after` the job's id. Each
+result has the CPU time of its hole (`cpu`), and the summary line has the
+sum: the wall-clock time of a run depends on the other jobs of the queue.
+The dependent-base results in [Dependent tree
+automata](dependent-tree-automata.md) since 2026-11-27 come from a copy of
+`3431c94` (`PITA_TREE`).
