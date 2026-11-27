@@ -355,14 +355,17 @@ data Parameter
     | Argument !Type
     deriving (Eq, Ord, Show, Read)
 
-{- | A component: a name, its type variables, its parameters in order, and its
-result type. @lengthZip@ of dependent-base has the type variables @a@ and @b@, the
-parameters @Foreach "xs" [a]@ and @Foreach "ys" [b]@, and the result
+{- | A component: a name, its type variables, the type variables that a type
+application gives, its parameters in order, and its result type. @lengthZip@
+of dependent-base has the type variables @a@ and @b@, the parameters
+@Foreach "xs" [a]@ and @Foreach "ys" [b]@, and the result
 @size (zip xs ys) :~: minSize (size xs) (size ys)@.
 -}
 data Component = Component
     { componentName :: !Name
     , componentTypeVariables :: ![Name]
+    , componentTypeArguments :: ![Name]
+    -- ^ In order. See Note [Type arguments of a use].
     , componentParameters :: ![Parameter]
     , componentResult :: !Type
     }
@@ -486,10 +489,6 @@ data Induction = Induction
     , inductionArguments :: ![Index]
     , inductionMutual :: ![Mutual]
     -- ^ The definitions that call the definition of the hole.
-    , inductionTypeArguments :: ![Name]
-    {- ^ The type variables of the definition that a type application gives,
-    in order. See Note [Type arguments of a recursive call].
-    -}
     }
     deriving (Show)
 
@@ -672,8 +671,8 @@ data Rule = Rule
     -- ^ The types of the ordinary parameters.
     , ruleAllowed :: Substitution -> Bool
     -- ^ A condition on the bindings (see Note [The induction hypothesis]).
-    , ruleTypeArguments :: ![Name]
-    -- ^ See Note [Type arguments of a recursive call].
+    , ruleTypeArguments :: ![(Name, Occurrence)]
+    -- ^ See 'typeArgumentsOf' and Note [Type arguments of a use].
     }
 
 {- | A parameter of a rule: a dependent one, whose binding comes from
@@ -690,7 +689,7 @@ problemRules problem =
         <> mapMaybe hypothesisRule (problemHypotheses problem)
         <> maybe [] inductionRules (problemInduction problem)
         <> [ rule
-           | Just (Induction _ clause mutuals _) <- [problemInduction problem]
+           | Just (Induction _ clause mutuals) <- [problemInduction problem]
            , Mutual component calls <- mutuals
            , rule <- lemmaRulesWith InductionHypothesis (\values -> smallerThrough calls values clause) component
            ]
@@ -743,7 +742,7 @@ problemRules problem =
                 , ruleRight = right
                 , ruleProofs = [typ | Argument typ <- componentParameters component]
                 , ruleAllowed = allowed
-                , ruleTypeArguments = []
+                , ruleTypeArguments = typeArgumentsOf component
                 }
     hypothesisRule (name, typ) = do
         (left, right) <- equalitySides (normalType equations typ)
@@ -751,7 +750,7 @@ problemRules problem =
     -- An ordinary argument of the induction hypothesis is a child proof, or
     -- a variable of the scope that is the clause's argument or inside it.
     -- See Note [The induction hypothesis].
-    inductionRules (Induction component clause _ typeArguments) =
+    inductionRules (Induction component clause _) =
         [ instantiateFixed
             fixed
             rule
@@ -768,8 +767,7 @@ problemRules problem =
                                 | (Argument typ, Fixed (IVar name)) <- zip (componentParameters component) slots
                                 ]
                 }
-        | Just rule' <- [componentRule InductionHypothesis (const True) component]
-        , let rule = rule'{ruleTypeArguments = typeArguments}
+        | Just rule <- [componentRule InductionHypothesis (const True) component]
         , slots <- traverse slotChoices (zip (componentParameters component) (clause <> repeat (IVar "")))
         , Just fixed <- [fixedBindings component rule slots]
         ]
@@ -1326,7 +1324,7 @@ goalAutomaton limits problem root = rounds 0 Map.empty [root]
                , let (names, problem') = lambdaProblem problem binder argument result
                , body <- take 2 (derivations limits{limitStates = limitStates limits `div` 4} problem')
                ]
-            <> [ transition (Use Lemma (componentName component) (applied component substitution) Forward) children
+            <> [ transition (Use Lemma (componentUseName component substitution) (applied component substitution) Forward) children
                | component <- usableComponents problem
                , isNothing (equalitySides (componentResult component))
                , substitution <- applications component state
@@ -1344,9 +1342,9 @@ goalAutomaton limits problem root = rounds 0 Map.empty [root]
                , all ((<= bound) . indexSize) (typeIndices state')
                ]
             <> [ transition
-                    (Use InductionHypothesis (typeApplied (componentName component) typeArguments substitution) choice Forward)
+                    (Use InductionHypothesis (componentUseName component substitution) choice Forward)
                     children
-               | Just (Induction component clause _ typeArguments) <- [problemInduction problem]
+               | Just (Induction component clause _) <- [problemInduction problem]
                , isNothing (equalitySides (componentResult component))
                , substitution <- applications component state
                , choice <- inductionChoices component substitution clause
@@ -1359,7 +1357,7 @@ goalAutomaton limits problem root = rounds 0 Map.empty [root]
                ]
             -- See Note [Mutual recursion].
             <> [ transition (Use InductionHypothesis (componentName component) choice Forward) children
-               | Just (Induction _ clause mutuals _) <- [problemInduction problem]
+               | Just (Induction _ clause mutuals) <- [problemInduction problem]
                , Mutual component calls <- mutuals
                , isNothing (equalitySides (componentResult component))
                , substitution <- applications component state
@@ -1507,43 +1505,94 @@ Pair VNil (Pair xs Refl) or the call of Pair (size xs) (fromListVec xs), is
 not found.
 -}
 
-{- Note [Type arguments of a recursive call]
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-GHC cannot infer a type argument of a function kind from an argument whose
-type applies it through a family: for the recursive call of
+{- Note [Type arguments of a use]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+GHC cannot always infer the type arguments of a use of a component or of the
+induction hypothesis. It depends on where the type of the component has the
+type variable:
 
-    congRename :: forall m n (r1 :: Rename m n) (r2 :: Rename m n).
-                  RenEq r1 r2 -> foreach (t :: UTerm m) -> renameU r1 t :~: renameU r2 t
-    congRename eq (ULam b) = _
+  * Directly, as the m of congSucc :: m :~: n -> 'Succ m :~: 'Succ n: GHC
+    infers every binding, also a call (congSucc (minSizeSelf m)).
+  * Only as the head of a call, as the r1 of
 
-the binding r1 := extU r1 needs r1' x ~ extU r1 x, which GHC does not
-solve. So a use of the induction hypothesis whose binding of a type
-variable is a call gets type applications, in the order of the
-definition's signature, up to the last such variable: a call is written in
-full, and another variable is a wildcard (congRename @_ @_ @(extU r1)
-@(extU r2) (\x -> congExt eq x) b). The host gives the type variables that a
-type application can give (inductionTypeArguments).
+        congRename :: forall m n (r1 :: Rename m n) (r2 :: Rename m n).
+                      RenEq r1 r2 -> foreach (t :: UTerm m) -> renameU r1 t :~: renameU r2 t
+
+    (RenEq r1 r2 is foreach (x :: Fin m) -> r1 x :~: r2 x): GHC infers a
+    binding to a variable from eq :: RenEq r1 r2, but not a binding to a call.
+    The recursive call of congRename eq (ULam b) = _ binds r1 := extU r1, and
+    GHC does not solve r1' x ~ extU r1 x.
+  * Only inside the arguments of calls, as the r of
+
+        extsRen :: forall m n (r :: Rename m n).
+                   foreach (x :: Fin ('Succ m)) -> extsU (ren r) x :~: ren (extU r) x
+
+    GHC infers no binding.
+
+So a type variable needs a type application when its binding is a call and
+the type has the variable only as the head of a call or inside the arguments
+of calls, or when it has another binding and the type has the variable only
+inside the arguments of calls. A use gets type applications in the order of
+componentTypeArguments, up to the last variable that needs one. Such a
+variable gets its binding in full, and another variable gets a wildcard:
+congRename @_ @_ @(extU r1) @(extU r2) (\x -> congExt eq x) b and
+extsRen @_ @_ @r x. The host gives the type variables in the order of the
+signature: for the induction hypothesis, the type of the definition can be
+its monomorphic one.
 -}
 
-{- | The name of a use of a rule, with type applications when a binding of a
-type variable is a call. See Note [Type arguments of a recursive call].
+-- | Where the type of a component has a type variable. See Note [Type arguments of a use].
+data Occurrence
+    = -- | Only inside the arguments of calls, or nowhere.
+      Inside
+    | -- | As the head of a call, and not directly.
+      Head
+    | Directly
+    deriving (Eq, Ord, Show)
+
+{- | The type variables of a component that a type application gives, in
+order, with where the type of the component has them. See Note [Type
+arguments of a use].
 -}
+typeArgumentsOf :: Component -> [(Name, Occurrence)]
+typeArgumentsOf component =
+    [(name, Map.findWithDefault Inside name occurrences) | name <- componentTypeArguments component]
+  where
+    occurrences = Map.unionsWith max (map inType (componentResult component : map parameterType (componentParameters component)))
+    inType typ = case typ of
+        TCon _ arguments -> Map.unionsWith max (map inType arguments)
+        TVar name -> Map.singleton name Directly
+        TIndex index -> inIndex index
+    inIndex index = case index of
+        IVar name -> Map.singleton name Directly
+        ICon _ arguments -> Map.unionsWith max (map inIndex arguments)
+        ICall function _ -> Map.singleton function Head
+
+-- | The name of a use of a rule, with type applications. See Note [Type arguments of a use].
 useName :: Rule -> Substitution -> Name
 useName rule = typeApplied (ruleName rule) (ruleTypeArguments rule)
 
+-- | The name of a use of a component, with type applications. See Note [Type arguments of a use].
+componentUseName :: Component -> Substitution -> Name
+componentUseName component = typeApplied (componentName component) (typeArgumentsOf component)
+
 {- | A name with type applications for the given type variables, up to the
-last one whose binding is a call: the call, or a wildcard. See Note [Type
-arguments of a recursive call].
+last one that needs one: its binding, or a wildcard. See Note [Type
+arguments of a use].
 -}
-typeApplied :: Name -> [Name] -> Substitution -> Name
+typeApplied :: Name -> [(Name, Occurrence)] -> Substitution -> Name
 typeApplied name variables substitution =
-    case [position | (position, Just (ICall _ _)) <- zip [0 :: Int ..] bindings] of
+    case [position | (position, argument) <- zip [0 :: Int ..] arguments, needed argument] of
         [] -> name
-        positions -> Text.unwords (name : map application (take (maximum positions + 1) bindings))
+        positions -> Text.unwords (name : map application (take (maximum positions + 1) arguments))
   where
-    bindings = [Map.lookup variable (substitutionIndices substitution) | variable <- variables]
-    application binding = case binding of
-        Just value@(ICall _ _) -> "@" <> renderIndexAt 11 value
+    arguments = [(Map.lookup variable (substitutionIndices substitution), occurrence) | (variable, occurrence) <- variables]
+    needed (binding, occurrence) = case binding of
+        Just (ICall _ _) -> occurrence /= Directly
+        Just _ -> occurrence == Inside
+        Nothing -> False
+    application argument = case argument of
+        (Just value, _) | needed argument -> "@" <> renderIndexAt 11 value
         _ -> "@_"
 
 {- Note [Transport]
@@ -1998,7 +2047,7 @@ recursive call].
 -}
 inductionCalls :: Problem -> [(Text, Type)]
 inductionCalls problem = case problemInduction problem of
-    Just (Induction component clause mutuals _) ->
+    Just (Induction component clause mutuals) ->
         [ (Text.unwords (componentName component : names), result)
         | (names, result) <- scopeCalls problem component
         , decreasesOn component (map (Just . IVar) names) clause

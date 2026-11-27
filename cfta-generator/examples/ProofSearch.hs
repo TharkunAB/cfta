@@ -136,7 +136,7 @@ nats names = [(name, nat) | name <- names]
 
 -- | A lemma with dependent parameters of the given types.
 lemma :: Name -> [(Name, Type)] -> Type -> Component
-lemma name parameters = Component name ["a", "b"] [Foreach parameter typ | (parameter, typ) <- parameters]
+lemma name parameters = Component name ["a", "b"] [] [Foreach parameter typ | (parameter, typ) <- parameters]
 
 plusZero, plusSucc, plusComm, plusAssoc, lengthZip, lengthAppend, lengthReverseOnto :: Component
 plusZero = lemma "plusZero" [("m", nat)] (plus (var "m") zero =~ var "m")
@@ -171,6 +171,7 @@ plusCongLeft =
     Component
         "plusCongLeft"
         ["m", "k", "n"]
+        []
         [Argument (var "m" =~ var "k")]
         (plus (var "m") (var "n") =~ plus (var "k") (var "n"))
 
@@ -189,7 +190,7 @@ inClause definition arguments scope lemmas =
   where
     parameters = [name | Foreach name _ <- componentParameters definition]
     goal = substituteType (Substitution (Map.fromList (zip parameters arguments)) Map.empty) (componentResult definition)
-    problem = Problem equations schemes datatypes (Map.fromList scope) lemmas [] (Just (Induction definition arguments [] [])) goal
+    problem = Problem equations schemes datatypes (Map.fromList scope) lemmas [] (Just (Induction definition arguments [])) goal
 
 -- | A hole outside an induction, with hypotheses in scope.
 outside :: Text -> [(Name, Type)] -> [Component] -> [(Name, Type)] -> Type -> Expect -> Hole
@@ -413,7 +414,7 @@ plfhClause name arguments scope expect =
             (Map.fromList (nats scope))
             (before name)
             []
-            (Just (Induction definition arguments [] []))
+            (Just (Induction definition arguments []))
             goal
 
 plfhHoles :: [Hole]
@@ -507,30 +508,33 @@ elementType = TVar "a"
 -- | The constructors of LE and Vec, and functions on them.
 indexedComponents :: [Component]
 indexedComponents =
-    [ Component "ZleN" ["n"] [] (le zero (var "n"))
-    , Component "SleS" ["m", "n"] [Argument (le (var "m") (var "n"))] (le (suc (var "m")) (suc (var "n")))
-    , Component "VNil" ["a"] [] (vec elementType zero)
+    [ Component "ZleN" ["n"] [] [] (le zero (var "n"))
+    , Component "SleS" ["m", "n"] [] [Argument (le (var "m") (var "n"))] (le (suc (var "m")) (suc (var "n")))
+    , Component "VNil" ["a"] [] [] (vec elementType zero)
     , Component
         "VCons"
         ["a", "n"]
+        []
         [Argument elementType, Argument (vec elementType (var "n"))]
         (vec elementType (suc (var "n")))
     , Component
         "vappend"
         ["a", "m", "n"]
+        []
         [Argument (vec elementType (var "m")), Argument (vec elementType (var "n"))]
         (vec elementType (plus (var "m") (var "n")))
     ]
 
 leRefl, plusMonoR, replicateV :: Component
-leRefl = Component "leRefl" [] [Foreach "n" nat] (le (var "n") (var "n"))
+leRefl = Component "leRefl" [] [] [Foreach "n" nat] (le (var "n") (var "n"))
 plusMonoR =
     Component
         "plusMonoR"
         ["p", "q"]
+        []
         [Foreach "n" nat, Argument (le (var "p") (var "q"))]
         (le (plus (var "n") (var "p")) (plus (var "n") (var "q")))
-replicateV = Component "replicateV" ["a"] [Foreach "n" nat, Argument elementType] (vec elementType (var "n"))
+replicateV = Component "replicateV" ["a"] [] [Foreach "n" nat, Argument elementType] (vec elementType (var "n"))
 
 -- | A hole of a relation or a vector, with its scope and an induction hypothesis.
 indexedHole :: Text -> [(Name, Type)] -> Maybe (Component, [Index]) -> Type -> Expect -> Hole
@@ -544,7 +548,7 @@ indexedHole name scope induction goal =
             (Map.fromList scope)
             indexedComponents
             []
-            ((\(definition, arguments) -> Induction definition arguments [] []) <$> induction)
+            ((\(definition, arguments) -> Induction definition arguments []) <$> induction)
             goal
         )
 
@@ -561,6 +565,7 @@ leTrans =
     Component
         "leTrans"
         ["m", "n", "p"]
+        []
         [Argument (le (var "m") (var "n")), Argument (le (var "n") (var "p"))]
         (le (var "m") (var "p"))
 
@@ -569,6 +574,7 @@ vappend =
     Component
         "vappend"
         ["a", "m", "n"]
+        []
         [Argument (vec elementType (var "m")), Argument (vec elementType (var "n"))]
         (vec elementType (plus (var "m") (var "n")))
 
@@ -657,10 +663,11 @@ envEquations =
 
 envComponents :: [Component]
 envComponents =
-    [ Component "ELZ" ["c", "e"] [] (envLookup (ICon "ECons" [var "c", var "e"]) (ICon "FZ" []) (var "c"))
+    [ Component "ELZ" ["c", "e"] [] [] (envLookup (ICon "ECons" [var "c", var "e"]) (ICon "FZ" []) (var "c"))
     , Component
         "ELS"
         ["e", "x", "c", "other"]
+        []
         [Argument (envLookup (var "e") (var "x") (var "c"))]
         (envLookup (ICon "ECons" [var "other", var "e"]) (ICon "FS" [var "x"]) (var "c"))
     ]
@@ -670,6 +677,7 @@ lookupEvidence =
     Component
         "lookupEvidence"
         ["e", "x", "c"]
+        []
         [Argument (envLookup (var "e") (var "x") (var "c"))]
         (lookupEnv (var "e") (var "x") =~ var "c")
 
@@ -685,7 +693,7 @@ evidenceHole =
             (Map.fromList [("pr", envLookup (var "e") (var "x") (var "c"))])
             envComponents
             []
-            (Just (Induction lookupEvidence [var "pr"] [] []))
+            (Just (Induction lookupEvidence [var "pr"] []))
             (lookupEnv (var "e") (var "x") =~ var "c")
         )
         (FirstSplit "case pr of { ELZ -> Refl; ELS pr' -> lookupEvidence pr' }")
@@ -784,6 +792,7 @@ listLemmas =
     , Component
         "mapAppend"
         ["a", "b"]
+        []
         [Foreach "f" (functionOf (TVar "a") (TVar "b")), Foreach "xs" list, Foreach "ys" list]
         (mapList (var "f") (append (var "xs") (var "ys")) =~ append (mapList (var "f") (var "xs")) (mapList (var "f") (var "ys")))
     , lemma
@@ -821,7 +830,7 @@ listClause name arguments scope =
             (Map.fromList scope)
             earlier
             []
-            (Just (Induction definition arguments [] []))
+            (Just (Induction definition arguments []))
             goal
 
 listScope :: [Name] -> [(Name, Type)]
@@ -927,7 +936,7 @@ wideHoles =
                 (Map.fromList scope)
                 library
                 []
-                (Just (Induction definition arguments [] []))
+                (Just (Induction definition arguments []))
                 goal
 
 -- | A goal without a proof from the lemmas: the search must end without a candidate.
@@ -1127,7 +1136,7 @@ absurdHoles =
     zeroSucc = zero =~ suc (var "n")
     void = TCon "Void" []
     -- A lemma whose result type has no value.
-    ltIrrefl = Component "ltIrrefl" ["n"] [Argument (le (suc (var "n")) (var "n"))] void
+    ltIrrefl = Component "ltIrrefl" ["n"] [] [Argument (le (suc (var "n")) (var "n"))] void
 
 -- The induction hypothesis on two fields of evidence, whose sides are bare
 -- variables: its fixed arguments bind them.
@@ -1144,6 +1153,7 @@ leAntisymHole =
         Component
             "leAntisym"
             ["m", "n"]
+            []
             [Argument (le (var "m") (var "n")), Argument (le (var "n") (var "m"))]
             (var "m" =~ var "n")
 
@@ -1163,7 +1173,7 @@ decisionHoles =
         "decEqNat (Succ m) (Succ n) = _"
         ( decisionProblem
             []
-            (Just (Induction decEqNat [suc (var "m"), suc (var "n")] [] []))
+            (Just (Induction decEqNat [suc (var "m"), suc (var "n")] []))
             (dec (suc (var "m") =~ suc (var "n")))
         )
         (FirstSplit "case decEqNat m n of { Yes r1 -> Yes (case r1 of Refl -> Refl); No r1 -> No (\\Refl -> r1 Refl) }")
@@ -1171,15 +1181,15 @@ decisionHoles =
   where
     void = TCon "Void" []
     dec p = TCon "Dec" [p]
-    decEqNat = Component "decEqNat" [] [Foreach "m" nat, Foreach "n" nat] (dec (var "m" =~ var "n"))
+    decEqNat = Component "decEqNat" [] [] [Foreach "m" nat, Foreach "n" nat] (dec (var "m" =~ var "n"))
     decisionProblem scope =
         Problem
             equations
             schemes
             (Map.insert "Dec" ["Yes", "No"] datatypes)
             (Map.fromList (nats ["m", "n"] <> scope))
-            [ Component "Yes" ["p"] [Argument (TVar "p")] (dec (TVar "p"))
-            , Component "No" ["p"] [Argument (TVar "p" `functionOf` void)] (dec (TVar "p"))
+            [ Component "Yes" ["p"] [] [Argument (TVar "p")] (dec (TVar "p"))
+            , Component "No" ["p"] [] [Argument (TVar "p" `functionOf` void)] (dec (TVar "p"))
             ]
             []
 

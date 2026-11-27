@@ -959,16 +959,15 @@ holeProblem context = do
             guard (length arguments == length (componentParameters component))
             pure
                 ( Induction
-                    (generalised component)
+                    -- The definition's type can be its monomorphic one, so
+                    -- the order of the type variables is the signature's.
+                    (generalised component){componentTypeArguments = specifiedVariables (fromMaybe typ (contextSignature context))}
                     arguments
                     [ Dependent.Mutual (generalised mutual) sites
                     | (name', typ', sites) <- contextMutual context
                     , Just mutual <- [componentOf name' typ']
                     , all ((== length arguments) . length) sites
                     ]
-                    -- The definition's type can be its monomorphic one, so
-                    -- the order of the type variables is the signature's.
-                    (specifiedVariables (fromMaybe typ (contextSignature context)))
                 )
         sources =
             contextGoal context
@@ -1010,8 +1009,7 @@ holeProblem context = do
         Foreach _ typ -> typ
         Argument typ -> typ
     -- The type variables that a type application gives, in order. See
-    -- Note [Type arguments of a recursive call] in
-    -- Data.CFTA.Gen.Synthesis.Dependent.
+    -- Note [Type arguments of a use] in Data.CFTA.Gen.Synthesis.Dependent.
     specifiedVariables typ = case typ of
         ForAllTy _ (Bndr variable flag) body
             | isSpecifiedForAllTyFlag flag -> nameOf variable : specifiedVariables body
@@ -1230,12 +1228,18 @@ componentOf = componentWith nameOf
 -- | A component of a type, with the names of its variables from the given function.
 componentWith :: (Var -> Text) -> Text -> Type -> Maybe Component
 componentWith named name typ = do
-    let (variables, body) = forAlls typ
+    let (binders, body) = forAlls typ
     (parameters, result) <- parametersOf body
-    Component name (map named variables) parameters <$> typeOf named result
+    Component
+        name
+        (map (named . fst) binders)
+        -- See Note [Type arguments of a use] in Data.CFTA.Gen.Synthesis.Dependent.
+        [named variable | (variable, flag) <- binders, isSpecifiedForAllTyFlag flag]
+        parameters
+        <$> typeOf named result
   where
     forAlls t = case t of
-        ForAllTy _ (Bndr variable _) body -> let (variables, body') = forAlls body in (variable : variables, body')
+        ForAllTy _ (Bndr variable flag) body -> let (binders, body') = forAlls body in ((variable, flag) : binders, body')
         _ -> ([], t)
     parametersOf t
         | Just t' <- coreView t = parametersOf t'
