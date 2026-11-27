@@ -23,11 +23,15 @@ head.hackage overlay with `:merge`. `:override` hides the newer Hackage
 versions of a package that head.hackage also has (for example
 `th-abstraction-0.7`).
 
-## Status on 2026-11-26
+## Status on 2026-11-27
 
-With four local patches, on compiler `945ea7a737` (Wave 16, promoted on
-2026-11-26), every package builds (`cabal build all`), and the tests of
-`cfta-ghc` pass.
+With four local patches, on compiler `66f71ab0eb` (Wave 17, promoted on
+2026-11-27, after a first build `e066eaa57e` of the same changes), every
+package builds (`cabal build all`), and the tests of `cfta-ghc` pass. Wave 17 names the extension `DependentTypes` (it was
+`ExperimentalDependentTypes`), and the extension has no list puns: in a type,
+`[a]` is a promoted list, the list type is `List a` (from `GHC.Types`), and the
+empty list is `[]` without a tick. A module that keeps the puns turns on
+`ListTuplePuns`, as dependent-base does.
 A promotion of `_build/current` keeps the compiler's version and the
 `-inplace` unit ids of its packages, so cabal does not see that the
 interfaces of the boot packages changed. After a promotion, move the store
@@ -42,6 +46,15 @@ fork's library directory:
 GHC_LIBDIR=$(~/Code/ghc/_build/current/source/_build/stage1/bin/ghc --print-libdir) \
     cabal test cfta-ghc --project-file=cabal.project.dependent-haskell
 ```
+
+The tests turn on the test suites, and cabal can then choose another plan
+for some dependencies (`network-3.2.13.0` or `network-3.2.16.0`). On
+2026-11-27, after the tests and a build without them, GHC could not load the
+plugin: a library of the build directory needed one version of `network`,
+and its search path had the other (`cannot open shared object file`). A
+build from an empty fork directory under `dist-newstyle/build/x86_64-linux/`
+fixed it. Run the tests after an evaluation, or build again from an empty
+directory before one.
 
 The plugin `Data.CFTA.GHC.Dependent` of `cfta-ghc` (proof search for typed
 holes, see [Dependent tree automata](dependent-tree-automata.md#the-ghc-host))
@@ -82,7 +95,7 @@ or from the source directory `PITA_BASE`. Other work changes the checkout,
 so use a copy at a fixed revision when the checkout does not compile:
 
 ```sh
-git -C ~/Code/dependent-base archive 3431c94 | tar -x -C COPY
+git -C ~/Code/dependent-base archive c4bdeec | tar -x -C COPY
 PITA_BASE=COPY/src cfta-ghc/test/dependent/check.sh
 ```
 
@@ -122,6 +135,9 @@ uses the plugin of the build when it starts: build the plugin before you
 queue the job, and queue the next build with `--after` the job's id. Each
 result has the CPU time of its hole (`cpu`), and the summary line has the
 sum: the wall-clock time of a run depends on the other jobs of the queue.
-The dependent-base results in [Dependent tree
-automata](dependent-tree-automata.md) since 2026-11-27 come from a copy of
-`3431c94` (`PITA_TREE`).
+The dependent-base results of the round of 2026-11-27 in [Dependent tree
+automata](dependent-tree-automata.md) come from a copy of `3431c94`
+(`PITA_TREE`). That revision does not compile on Wave 17, which has no list
+puns, so the results on Wave 17 come from copies of the latest PLFH
+(`~/Code/PLFH/hs`, with dependent-base as `PITA_INCLUDE` and `PITA_MODE=O0`)
+and dependent-base.

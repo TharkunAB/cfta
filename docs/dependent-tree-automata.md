@@ -670,6 +670,27 @@ retained matches give it the induction hypothesis on both arguments, its
 first search reaches the limit of 2000 states, and the splits on the
 decisions of the parts add searches.
 
+On Wave 17 (`66f71ab0eb`), with the latest PLFH (`c391b01` of
+`TharkunAB/PLFH`, which imports dependent-base) and the latest
+dependent-base (`c4bdeec`), the plugin at `b8e837a83` gets these numbers:
+
+| corpus | holes | fits | own proof | not reported |
+| --- | --- | --- | --- | --- |
+| PLFH `c391b01` | 301 | 240 | 163 | 29 |
+| dependent-base `c4bdeec` | 385 | 368 | 298 | 0 |
+
+GHC reports no hole for 29 holes of PLFH: `Substitution.hs` and
+`Denotational.hs` of `c391b01` do not compile on `66f71ab0eb`, also without
+the plugin, and BigStep, BigStepFunctional, Confluence, and Compositional
+import them. One hole reaches the time limit (`substitution n l t`). PLFH
+`c391b01` and the copy of `85e78c2779` have 222 holes in common. Of these,
+the 25 holes in the four modules lose their fits, and one gains a fit
+(`membershipRoundTrip r` for `witnessRoundTrip (MkAnyWitness r d) = _`).
+The 79 new holes get 54 fits. Of the 384 holes that dependent-base
+`c4bdeec` and `3431c94` have in common, one gains a fit: `zipVec (VCons x xs)
+(VCons y ys) = _` ends within the time limit now and gets `snocVec (zipVec xs ys)
+((,) x y)`, a program of the right type that is the wrong function.
+
 Not yet done:
 
 * The term form uses `sym`, `trans`, and `cong` without a check that they
