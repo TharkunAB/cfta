@@ -845,7 +845,8 @@ problem of Data.CFTA.Gen.Synthesis.Dependent:
   pattern that does not translate has no induction hypothesis.
 
 Invisible arguments (the kind of :~:, the element type of size) do not
-translate: the search finds them again by unification.
+translate: the search finds them again by unification. A class constraint
+of a component does not translate either: GHC solves it at the use.
 -}
 
 -- | The problem of a hole, or 'Nothing' when the goal does not translate. See Note [A hole as a problem].
@@ -1254,6 +1255,9 @@ componentWith named name typ = do
                 typ' <- typeOf named argument
                 (parameters, result') <- parametersOf result
                 pure (Argument typ' : parameters, result')
+            -- GHC solves a class constraint at the use, as the DecEq a of
+            -- decEq :: DecEq a => foreach (x :: a) (y :: a) -> Dec (x :~: y).
+            | ClassPred _ _ <- classifyPredType argument -> parametersOf result
             | otherwise -> Nothing
         ForAllTy{} -> Nothing
         _ -> Just ([], t)
