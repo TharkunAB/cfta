@@ -1,4 +1,4 @@
-{-# LANGUAGE AllowAmbiguousTypes, DataKinds, ExperimentalDependentTypes, GADTs, TypeOperators #-}
+{-# LANGUAGE AllowAmbiguousTypes, DataKinds, DependentTypes, GADTs, TypeOperators #-}
 -- | The first candidates of cfta-proof-search, as the bodies of their clauses.
 module PitaCandidates where
 
@@ -8,8 +8,9 @@ import Data.Nat.Dependent (Nat (..), minSize, plus)
 import Data.Nat.Dependent.Properties (plusComm, plusSucc, plusZero)
 import Data.Type.Equality.Dependent ((:~:) (..))
 import PitaDefs (revOnto)
+import GHC.Types (List)
 
-zipLaw :: forall a b. foreach (xs :: [a]) -> foreach (ys :: [b])
+zipLaw :: forall a b. foreach (xs :: List a) -> foreach (ys :: List b)
        -> size (zip xs ys) :~: minSize (size xs) (size ys)
 zipLaw xs ys = lengthZip xs ys
 
@@ -24,7 +25,7 @@ plusComm' :: foreach (m :: Nat) -> foreach (n :: Nat) -> plus m n :~: plus n m
 plusComm' m Zero = plusZero m
 plusComm' m (Succ k) = case plusSucc m k of Refl -> case plusComm' m k of Refl -> Refl
 
-lengthAppend' :: forall a. foreach (xs :: [a]) -> foreach (ys :: [a])
+lengthAppend' :: forall a. foreach (xs :: List a) -> foreach (ys :: List a)
               -> size (xs ++ ys) :~: plus (size xs) (size ys)
 lengthAppend' [] _ = Refl
 lengthAppend' (_ : xs) ys = case lengthAppend' xs ys of Refl -> Refl
@@ -34,7 +35,7 @@ plusAssoc :: foreach (m :: Nat) -> foreach (n :: Nat) -> foreach (p :: Nat)
 plusAssoc Zero _ _ = Refl
 plusAssoc (Succ m) n p = case plusAssoc m n p of Refl -> Refl
 
-lengthReverseOnto :: forall a. foreach (xs :: [a]) -> foreach (acc :: [a])
+lengthReverseOnto :: forall a. foreach (xs :: List a) -> foreach (acc :: List a)
                   -> size (revOnto xs acc) :~: plus (size xs) (size acc)
 lengthReverseOnto [] _ = Refl
 lengthReverseOnto (x : xs) acc =

@@ -1,4 +1,4 @@
-{-# LANGUAGE AllowAmbiguousTypes, DataKinds, ExperimentalDependentTypes, GADTs, TypeOperators #-}
+{-# LANGUAGE AllowAmbiguousTypes, DataKinds, DependentTypes, GADTs, TypeOperators #-}
 module SplitPlusCommM where
 import Data.Nat.Dependent (Nat (..), plus)
 import Data.Nat.Dependent.Properties (plusSucc, plusZero)

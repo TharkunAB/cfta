@@ -1,4 +1,4 @@
-{-# LANGUAGE DataKinds, ExperimentalDependentTypes, GADTs, TypeFamilies, TypeOperators #-}
+{-# LANGUAGE DataKinds, DependentTypes, GADTs, TypeFamilies, TypeOperators #-}
 {-# LANGUAGE UndecidableInstances #-}
 {-# OPTIONS_GHC -fwrite-source-equations #-}
 -- | Environments indexed by their length, as in PLFH's BigStep chapter, with

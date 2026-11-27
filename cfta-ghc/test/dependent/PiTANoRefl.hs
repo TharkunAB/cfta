@@ -1,4 +1,4 @@
-{-# LANGUAGE AllowAmbiguousTypes, DataKinds, ExperimentalDependentTypes, GADTs, TypeOperators #-}
+{-# LANGUAGE AllowAmbiguousTypes, DataKinds, DependentTypes, GADTs, TypeOperators #-}
 {-# OPTIONS_GHC -fplugin=Data.CFTA.GHC.Dependent #-}
 -- | A hole whose case chains GHC rejects: Refl is not in scope, so that only
 -- the term form of a candidate typechecks. The cong in scope takes its
@@ -14,10 +14,11 @@ import ListDefs (foldr)
 import SplitPlusAssoc (plusAssoc)
 import TypeCong (cong)
 import Prelude ()
+import GHC.Types (List)
 
 -- The step case of PLFH's foldrPlusSeed, with the induction hypothesis as an argument.
 foldrPlusSeedStep ::
-    foreach (x :: Nat) -> foreach (xs :: [Nat]) -> foreach (z :: Nat) ->
+    foreach (x :: Nat) -> foreach (xs :: List Nat) -> foreach (z :: Nat) ->
     foldr plus z xs :~: plus (foldr plus 'Zero xs) z ->
     foldr plus z (x : xs) :~: plus (foldr plus 'Zero (x : xs)) z
 foldrPlusSeedStep x xs z ih = _

@@ -48,8 +48,9 @@ Found hole: _ :: Dec (Succ m2 :~: Succ n2)
         case decEqNat m m of { Yes r1 -> (case decEqNat m n of { Yes r1 -> Yes (case r1 of Refl -> Refl); No r1 -> No (\Refl -> r1 Refl) }); No r1 -> No (\Refl -> r1 Refl) }
         case decEqNat m m of { Yes r1 -> (case decEqNat m n of { Yes r1 -> Yes (cong Succ r1); No r1 -> No (\Refl -> r1 Refl) }); No r1 -> (case r1 Refl of {}) }
 
-Found hole: _ :: (_ : (xs1 ++ '[])) :~: (_ : xs1)
+Found hole: _ :: (_ : (xs1 ++ [])) :~: (_ : xs1)
         case appendNilR xs of Refl -> Refl
+        cong ((:) _) (appendNilR xs)
 
 Found hole: _ :: Succ (minSize m1 m1) :~: Succ m1
         case minSizeSelf m of Refl -> Refl
@@ -73,19 +74,13 @@ Found hole: _ :: Token
         tokenAt Zero
         tokenAt (Succ n)
 
-Found hole: _ :: foreach (xs :: [a]) -> foreach (ys :: [a]) -> size (xs ++ ys) :~: plus (size xs) (size ys)
+Found hole: _ :: foreach (xs :: List a) -> foreach (ys :: List a) -> size (xs ++ ys) :~: plus (size xs) (size ys)
         lengthAppend
-        appendLaw :: foreach (xs :: [a])
-                     -> foreach (ys :: [a])
-                        -> size (xs ++ ys) :~: plus (size xs) (size ys)
-          (bound at PiTAHoles.hs:145:1)
 
 Found hole: _ :: foreach (m :: Nat) -> minSize m (Succ m) :~: m
         \m -> case m of { Zero -> Refl; Succ m' -> (case minSizeSucc m' of Refl -> Refl) }
         \m -> case m of { Zero -> Refl; Succ m' -> cong Succ (minSizeSucc m') }
         \m -> case m of { Zero -> Refl; Succ m' -> congSucc (minSizeSucc m') }
-        minSizeSucc :: foreach (m :: Nat) -> minSize m (Succ m) :~: m
-          (bound at PiTAHoles.hs:150:1)
 
 Found hole: _ :: c x2
         g x (f x)
@@ -108,6 +103,8 @@ Found hole: _ :: d
 
 Found hole: _ :: (f x1 : mapList f xs) :~: (g x1 : mapList g xs)
         case eq x of Refl -> case mapListEq eq xs of Refl -> Refl
+        trans (case eq x of Refl -> Refl) (cong ((:) (g x)) (mapListEq eq xs))
+        trans (case eq x of Refl -> Refl) (cong ((:) (g x)) (sym (mapListEq (\x' -> sym (eq x')) xs)))
 
 Found hole: _ :: Dec (Either p q)
         No (\x -> case x of { Left x1 -> notP x1; Right x1 -> notQ x1 })
@@ -119,10 +116,10 @@ Found hole: _ :: Same (plus n5 Zero)
 Found hole: _ :: Iso Bool Bool
         MkIso flipBool flipBool flipBoolTwice flipBoolTwice
         flipIso :: Iso Bool Bool
-          (bound at PiTAHoles.hs:213:1)
+          (bound at PiTAHoles.hs:214:1)
 
-Found hole: _ :: Elem x '[] -> Void
+Found hole: _ :: Elem x [] -> Void
         \case {}
-        notElemNil :: Elem x '[] -> Void
-          (bound at PiTAHoles.hs:219:1)
+        notElemNil :: Elem x [] -> Void
+          (bound at PiTAHoles.hs:220:1)
 

@@ -1,4 +1,4 @@
-{-# LANGUAGE AllowAmbiguousTypes, DataKinds, ExperimentalDependentTypes, GADTs, TypeOperators #-}
+{-# LANGUAGE AllowAmbiguousTypes, DataKinds, DependentTypes, GADTs, TypeOperators #-}
 module SplitPlusZero where
 import Data.Nat.Dependent (Nat (..), plus)
 import Data.Type.Equality.Dependent ((:~:) (..))

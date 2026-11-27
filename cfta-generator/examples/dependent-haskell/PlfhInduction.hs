@@ -1,4 +1,4 @@
-{-# LANGUAGE AllowAmbiguousTypes, DataKinds, ExperimentalDependentTypes, GADTs, TypeOperators #-}
+{-# LANGUAGE AllowAmbiguousTypes, DataKinds, DependentTypes, GADTs, TypeOperators #-}
 -- | The step cases that cfta-proof-search finds for the Induction chapter of
 -- PLFH. A lemma that a candidate only uses has no proof here.
 module PlfhInduction where

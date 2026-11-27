@@ -1,4 +1,4 @@
-{-# LANGUAGE DataKinds, EmptyCase, ExperimentalDependentTypes, GADTs, LambdaCase, TypeOperators #-}
+{-# LANGUAGE DataKinds, EmptyCase, DependentTypes, GADTs, LambdaCase, TypeOperators #-}
 {-# OPTIONS_GHC -fplugin=Data.CFTA.GHC.Dependent #-}
 -- | Holes for the PiTA plugin. check.sh compares the fits with PiTAHoles.golden.
 module PiTAHoles where
@@ -24,9 +24,10 @@ import Data.List.Dependent.Properties
 import Data.Nat.Dependent (Nat (..), Size, eqSize, minSize, natToInt, plus)
 import Data.Nat.Dependent.Properties (congFirst, congSucc, eqSizeRefl, plusAssoc, plusSucc)
 import Data.Type.Equality.Dependent ((:~:) (..), cong, gcastWith, rewrite, trans, withEquality)
+import GHC.Types (List)
 
 -- A lemma of dependent-base proves the goal.
-zipLaw :: forall a b. foreach (xs :: [a]) -> foreach (ys :: [b]) -> size (zip xs ys) :~: minSize (size xs) (size ys)
+zipLaw :: forall a b. foreach (xs :: List a) -> foreach (ys :: List b) -> size (zip xs ys) :~: minSize (size xs) (size ys)
 zipLaw xs ys = _
 
 -- A step case with the induction hypothesis as an argument, as in PLFH.
@@ -95,7 +96,7 @@ decEqNat (Succ m) (Succ n) = _
 
 -- A wildcard on a foreach argument: the hole's type names the element _, and
 -- the induction hypothesis is appendNilR xs.
-appendNilR :: forall a. foreach (xs :: [a]) -> (xs ++ '[]) :~: xs
+appendNilR :: forall a. foreach (xs :: List a) -> (xs ++ []) :~: xs
 appendNilR [] = Refl
 appendNilR (_ : xs) = _
 
@@ -141,7 +142,7 @@ tokenSame k = case k of
 -- A hole of a foreach type: the fit is a lambda, and the lambda of an
 -- application that ends in its binders is the application without them, as
 -- lengthAppend for \xs ys -> lengthAppend xs ys.
-appendLaw :: forall a. foreach (xs :: [a]) -> foreach (ys :: [a]) -> size (xs ++ ys) :~: plus (size xs) (size ys)
+appendLaw :: forall a. foreach (xs :: List a) -> foreach (ys :: List a) -> size (xs ++ ys) :~: plus (size xs) (size ys)
 appendLaw = _
 
 -- A lambda whose body splits on its binder, with the induction hypothesis
@@ -171,11 +172,11 @@ composePair g f x = _
 -- A hypothesis of a dependent function type: the definition's type
 -- translates, so the hole has the induction hypothesis, and the recursive
 -- call passes the hypothesis on.
-mapList :: (a -> b) -> [a] -> [b]
+mapList :: (a -> b) -> List a -> List b
 mapList _ [] = []
 mapList f (x : xs) = f x : mapList f xs
 
-mapListEq :: forall a b (f :: a -> b) (g :: a -> b). (foreach (x :: a) -> f x :~: g x) -> foreach (xs :: [a]) -> mapList f xs :~: mapList g xs
+mapListEq :: forall a b (f :: a -> b) (g :: a -> b). (foreach (x :: a) -> f x :~: g x) -> foreach (xs :: List a) -> mapList f xs :~: mapList g xs
 mapListEq _ [] = Refl
 mapListEq eq (x : xs) = _
 
@@ -212,8 +213,8 @@ flipBoolTwice False = Refl
 flipIso :: Iso Bool Bool
 flipIso = _
 
--- A section of the equality: Elem x '[] is Any ((:~:) x) '[], which has no
+-- A section of the equality: Elem x [] is Any ((:~:) x) [], which has no
 -- value. The search knows the fields of a constructor only from a candidate,
 -- so the module imports Here and There.
-notElemNil :: forall a (x :: a). Elem x '[] -> Void
+notElemNil :: forall a (x :: a). Elem x [] -> Void
 notElemNil = _
