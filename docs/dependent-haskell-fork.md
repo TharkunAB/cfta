@@ -25,9 +25,12 @@ versions of a package that head.hackage also has (for example
 
 ## Status on 2026-11-27
 
-With four local patches, on compiler `66f71ab0eb` (Wave 17, promoted on
-2026-11-27, after a first build `e066eaa57e` of the same changes), every
-package builds (`cabal build all`), and the tests of `cfta-ghc` pass. Wave 17 names the extension `DependentTypes` (it was
+With four local patches, on compiler `d97fedfd48` (Wave 18, promoted on
+2026-11-27), every package builds (`cabal build all`), and the tests of
+`cfta-ghc` pass. So they did on `66f71ab0eb` (Wave 17, after a first build
+`e066eaa57e` of the same changes). A promotion can change only the compiler
+library (`libHSghc-*.so` under `_build/stage1/lib`): the `ghc` executable
+links it dynamically, so its bytes stay the same. Wave 17 names the extension `DependentTypes` (it was
 `ExperimentalDependentTypes`), and the extension has no list puns: in a type,
 `[a]` is a promoted list, the list type is `List a` (from `GHC.Types`), and the
 empty list is `[]` without a tick. A module that keeps the puns turns on
