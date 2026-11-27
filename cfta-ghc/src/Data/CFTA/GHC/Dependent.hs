@@ -33,7 +33,7 @@ import Control.Exception (SomeException, try)
 import Control.Monad (forM_, guard, unless, when)
 import Control.Monad.IO.Class (liftIO)
 import Data.Bifunctor (first)
-import Data.Char (isAlphaNum, isDigit)
+import Data.Char (isDigit)
 import Data.Containers.ListUtils (nubOrd)
 import Data.Data (Data, Typeable, cast, gmapQ)
 import Data.Function (on)
@@ -58,6 +58,7 @@ import Data.CFTA.Gen.Synthesis.Dependent (
     Problem (..),
     Scheme (..),
     defaultLimits,
+    lambda,
  )
 import qualified Data.CFTA.Gen.Synthesis.Dependent as Dependent
 import GHC.Core.Coercion.Axiom (CoAxBranch (..), closedTyFamCoAxiom_maybe, coAxiomBranches, fromBranches)
@@ -781,23 +782,6 @@ binderNames names = go
         fresh k candidate
             | candidate `Set.member` taken = fresh (k + 1) ("x" <> Text.pack (show k))
             | otherwise = candidate
-
-{- | A fit for the body of a function as a fit for the function: a lambda of
-the binders, without the binders at the end of an application of names (eta
-reduction). See Note [Lambda goals].
--}
-lambda :: [Text] -> Text -> Text
-lambda binders body = case reduce (reverse binders) (reverse atoms) of
-    (kept, function@(_ : _)) | all plain atoms -> abstract (reverse kept) (Text.unwords (reverse function))
-    _ -> abstract binders body
-  where
-    atoms = Text.words body
-    plain atom = Text.all (\c -> isAlphaNum c || c `elem` ("_'." :: String)) atom
-    reduce (binder : binders') (atom : rest)
-        | atom == binder && binder `notElem` rest = reduce binders' rest
-    reduce binders' rest = (binders', rest)
-    abstract [] text' = text'
-    abstract names' text' = "\\" <> Text.unwords names' <> " -> " <> text'
 
 {- Note [A hole as a problem]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~

@@ -61,9 +61,11 @@ module Data.CFTA.Gen.Synthesis.Dependent (
     renderDerivation,
     renderTerm,
     renderIndex,
+    lambda,
 ) where
 
 import Control.Monad (foldM, join, zipWithM)
+import Data.Char (isAlphaNum)
 import Data.Containers.ListUtils (nubOrd)
 import Data.List (partition, sortOn)
 import Data.Map.Strict (Map)
@@ -1763,7 +1765,7 @@ renderDerivation derivation = case derivation of
     -- See Note [Matches on Refl].
     Node (Intro body) _ -> "\\Refl -> " <> renderDerivation body
     -- See Note [Lambdas].
-    Node (Lambda names body) _ -> "\\" <> lambdaPattern names <> " -> " <> renderDerivation body
+    Node (Lambda names body) _ -> lambdaTerm names (renderDerivation body)
     -- See Note [Transport].
     Node (Transport _ name arguments _) children
         | (proofs, [rest]) <- splitAt (length children - 1) children ->
@@ -1834,7 +1836,7 @@ renderTermWith visible (Node step children) = case step of
     Cong _ _
         | [child] <- children -> "case " <> term child <> " of Refl -> Refl"
     Intro body -> "\\Refl -> " <> term body
-    Lambda names body -> "\\" <> lambdaPattern names <> " -> " <> term body
+    Lambda names body -> lambdaTerm names (term body)
     Contradiction
         | [call] <- children -> "case " <> term call <> " of {}"
     _ -> renderDerivation (Node step children)
@@ -2264,6 +2266,10 @@ is its own search with a quarter of the states, a search with fewer than
 two derivations of the body. An argument of an equality type gets an Intro
 instead, and an argument with no value an Absurd.
 
+A Lambda whose body applies names and type applications to the binder last
+is written as the application without the binder (eta reduction), as
+congSubst singleAsConsAt b for congSubst (\x -> singleAsConsAt x) b.
+
 The goal itself gets no Lambda: the host introduces the binders of a goal of
 a function type, with a whole search for the body, the induction hypothesis
 on the binders, and eta reduction (Note [Lambda goals] in
@@ -2311,6 +2317,29 @@ lambdaPattern :: [Name] -> Text
 lambdaPattern names = case names of
     [name] -> name
     _ -> "(" <> Text.intercalate ", " names <> ")"
+
+-- | A lambda of the names around a body, as 'lambda' writes it. See Note [Lambdas].
+lambdaTerm :: [Name] -> Text -> Text
+lambdaTerm names body = case names of
+    [name] -> lambda [name] body
+    _ -> "\\" <> lambdaPattern names <> " -> " <> body
+
+{- | A lambda of the binders around a body, without the binders at the end of
+an application of names and type applications (eta reduction). See Note
+[Lambdas].
+-}
+lambda :: [Name] -> Text -> Text
+lambda binders body = case reduce (reverse binders) (reverse atoms) of
+    (kept, function@(_ : _)) | all plain atoms -> abstract (reverse kept) (Text.unwords (reverse function))
+    _ -> abstract binders body
+  where
+    atoms = Text.words body
+    plain atom = Text.all (\c -> isAlphaNum c || c `elem` ("_'.@" :: String)) atom
+    reduce (binder : binders') (atom : rest)
+        | atom == binder && binder `notElem` rest = reduce binders' rest
+    reduce binders' rest = (binders', rest)
+    abstract [] text' = text'
+    abstract names' text' = "\\" <> Text.unwords names' <> " -> " <> text'
 
 {- | The problem of the body of a match on Refl: the unifier of the two
 sides refines the problem, and the goal is the result. Nothing when the sides
