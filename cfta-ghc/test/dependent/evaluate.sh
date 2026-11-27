@@ -4,7 +4,8 @@
 #
 #   cfta-ghc/test/dependent/evaluate.sh [--after JOB_ID] OUT_DIR MODULE_PATH...
 #
-# The evaluation is one job of the shared pueue group ghc, from ghc-build-job:
+# The evaluation is one job of the shared pueue group ghc, from ghc-build-job
+# (~/Code/heavy-management/bin, or the command PITA_JOB):
 # a memory cap, CPUs 0-15, and a slice that stops while other groups of the
 # queue have work. The script prints the job's id. Wait for the job with
 # `env -u XDG_RUNTIME_DIR pueue wait ID`. The job writes OUT_DIR.log, the
@@ -45,5 +46,5 @@ fi
 out=$(realpath -m "$1")
 shift
 mkdir -p "$(dirname "$out")"
-exec "$HOME/Code/ghc/docs/dependent-haskell/tools/ghc-build-job" "${after[@]}" \
+exec "${PITA_JOB:-$HOME/Code/heavy-management/bin/ghc-build-job}" "${after[@]}" \
     "pita-evaluate-$(basename "$out")" "$here/evaluate.sh" --run "$out" "$@"
