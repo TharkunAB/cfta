@@ -27,7 +27,9 @@ A hole has a limit of 120 s of CPU time ("timeout"). The limit is of CPU time
 and not of wall-clock time, because the job's slice stops while other groups
 of the queue have work. A hole that does not end in 1800 s of wall-clock time
 ("stalled") gets up to two more runs after the others, alone. The script exits
-with 1 when a hole is stalled after them or GHC does not report it.
+with 1 when a hole is stalled after them or GHC does not report it. Each
+result has its CPU time ("cpu"), so that two runs can compare the cost of the
+search when the queue makes their wall-clock times differ.
 
 With PITA_DEBUG=1, the plugin prints each hole's problem, and each result
 keeps the plugin's lines and the problems ("debug"). PITA_NAMES (separated by ",") selects
@@ -249,6 +251,7 @@ def run_hole(task):
         "module": module, "name": name, "kind": kind, "patterns": patterns, "body": body,
         "status": status, "fits": fits, "pita": pita_fits(fits),
         "original": any(normal(f) == normal(body) for f in pita_fits(fits)),
+        "cpu": round(seconds, 1),
     }
     if DEBUG:
         result["debug"] = [l for l in messages.split("\n") if l.startswith(("PiTA:", "Problem {"))]
@@ -271,5 +274,6 @@ if __name__ == "__main__":
     json.dump(results, open(os.path.join(out, "results.json"), "w"), indent=1)
     solved = sum(1 for r in results if r["pita"])
     statuses = {s: sum(r["status"] == s for r in results) for s in sorted({r["status"] for r in results})}
-    print(f"{solved} of {len(results)} holes have a PiTA fit; {sum(r['original'] for r in results)} of them the original proof; statuses {statuses}")
+    print(f"{solved} of {len(results)} holes have a PiTA fit; {sum(r['original'] for r in results)} of them the original proof; statuses {statuses}; "
+          f"{round(sum(r['cpu'] for r in results))} s of CPU time")
     sys.exit(1 if set(statuses) - {"ran", "timeout"} else 0)
