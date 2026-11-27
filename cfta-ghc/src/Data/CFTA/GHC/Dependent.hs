@@ -988,7 +988,7 @@ holeProblem context = do
             -- alternative (see Note [Retained matches]), and the arguments
             -- get the givens.
             arguments <-
-                map (givenIndex . Dependent.substituteIndex (contextMatches context)) . (<> map IVar (contextLambda context))
+                map (givenIndex . retained) . (<> map IVar (contextLambda context))
                     <$> traverse patternIndex patterns
             guard (length arguments == length (componentParameters component))
             pure
@@ -1033,6 +1033,11 @@ holeProblem context = do
     given = substituteGivens named (map fst (contextLocals context)) (contextGivens context)
     givenIndex index = case given (Dependent.TIndex index) of
         Dependent.TIndex index' -> index'
+        _ -> index
+    -- A clause's argument that is a variable of a retained match has the
+    -- pattern of the alternative. See Note [Retained matches].
+    retained index = case index of
+        IVar variable | Just pattern <- Map.lookup variable (contextMatches context) -> pattern
         _ -> index
     isIndex argument = case argument of
         Dependent.TIndex _ -> True
@@ -1435,6 +1440,12 @@ a smaller argument only for the argument UApp l r. So the plugin pairs each
 case alternative with one pattern between the hole and its clause with the
 case expression around it, and when the scrutinee is a variable, the
 variable has the alternative's pattern in the clause's arguments.
+
+Only an argument that is the variable itself takes the pattern. On Wave 18
+(d97fedfd48), the clause of splitAtAppendVec (Succ n) (VCons x xs) = _ keeps
+its source patterns, and a case alternative binds xs to VCons x xs too. A
+substitution inside the patterns made the argument VCons x (VCons x xs), and
+the recursive call on VCons x xs, which loops, was smaller than it.
 -}
 
 {- | The values of the variables of the case expressions around a hole: each
