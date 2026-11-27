@@ -61,10 +61,18 @@ import Data.CFTA.Gen.Synthesis.Dependent (
     lambda,
  )
 import qualified Data.CFTA.Gen.Synthesis.Dependent as Dependent
-import GHC.Core.Coercion.Axiom (CoAxBranch (..), closedTyFamCoAxiom_maybe, coAxiomBranches, fromBranches)
+import GHC.Core.Coercion.Axiom (
+    CoAxBranch (..),
+    Role (Nominal),
+    closedTyFamCoAxiom_maybe,
+    coAxiomBranches,
+    fromBranches,
+ )
 import GHC.Core.ConLike (ConLike (RealDataCon))
 import GHC.Core.DataCon (dataConTyCon)
+import GHC.Core.FamInstEnv (normaliseType)
 import GHC.Core.Predicate (EqRel (NomEq), Pred (ClassPred, EqPred), classifyPredType)
+import GHC.Core.Reduction (reductionReducedType)
 import GHC.Core.TyCo.Compare (eqType)
 import GHC.Core.TyCo.Rep (Type (..))
 import GHC.Core.TyCon (
@@ -112,6 +120,7 @@ import GHC.Tc.Errors.Hole.FitTypes (
 import GHC.Tc.Errors.Hole.Plugin (HoleFitPlugin (..), HoleFitPluginR (..))
 import GHC.Tc.Errors.Types (TcRnMessage)
 import GHC.Tc.Gen.Expr (tcCheckMonoExpr)
+import GHC.Tc.Instance.Family (tcGetFamInstEnvs)
 import GHC.Tc.Solver (simplifyTopWanteds)
 import GHC.Tc.Solver.Monad (runTcS)
 import GHC.Tc.Types (TcGblEnv (tcg_dus, tcg_rn_decls), TcTyThing (AGlobal, ATcId, tct_id))
@@ -280,6 +289,23 @@ accepts (see Note [Checking candidates]). The case splits come only when the
 search finds no proof without one, because a lemma that proves the goal also
 proves each branch.
 -}
+
+{- Note [Numerals of a Peano type]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+The fork writes a numeral at a Peano type of a signature, as the 1 of
+
+    foldrTimesSeed :: foreach (xs :: List Nat) -> foreach (z :: Nat)
+                   -> foldr times z xs :~: times (foldr times 1 xs) z
+
+as NaturalLiteral Nat 1, a synonym of the family application FromNatural Nat
+1, and an instance of the family gives its value (Note [Registered type
+numerals] in GHC.Tc.Gen.HsType). The hole's type has the value Succ Zero,
+but the type of the definition, of a lemma, or of a local variable has the
+application, which does not translate, so the hole had no induction
+hypothesis. The plugin normalises a type with such an application with the
+family instances.
+-}
+
 proofs :: Options -> [HoleFitCandidate] -> TypedHole -> TcM [Text]
 proofs options candidates hole = case th_hole hole of
     Nothing -> pure []
@@ -291,7 +317,13 @@ proofs options candidates hole = case th_hole hole of
             topLevel = [nameOf identifier | TcIdBndr identifier TopLevel <- ctl_bndrs environment]
             identifiers = bound <> aliases goal bound (maybe [] (concatMap patternVariables . snd) enclosing)
             givens = [varType given | implication <- th_implics hole, given <- ic_given implication]
-        locals <- traverse zonked identifiers
+        -- See Note [Numerals of a Peano type].
+        instances <- tcGetFamInstEnvs
+        let numerals typ
+                | any ((`elem` ["FromNatural", "NaturalLiteral"]) . nameOf) (nonDetEltsUniqSet (tyConsOfType typ)) =
+                    reductionReducedType (normaliseType instances Nominal typ)
+                | otherwise = typ
+        locals <- map (fmap numerals) <$> traverse zonked identifiers
         groups <- tcg_dus <$> getGblEnv
         let function = listToMaybe [unLoc name | MatchInCtxt match <- ctl_ctxt environment, FunRhs{mc_fun = name} <- [m_ctxt match]]
             -- The definitions that use the definition of the hole, without it:
@@ -302,7 +334,7 @@ proofs options candidates hole = case th_hole hole of
         everything <- getGlobalRdrEnv
         let given = mkNameSet (map candidateName candidates)
             missing = [GreHFCand element | element <- globalRdrEnvElts everything, not (greName element `elemNameSet` given)]
-        typed <- catMaybes <$> traverse lookupCandidate (candidates <> missing)
+        typed <- map (fmap numerals) . catMaybes <$> traverse lookupCandidate (candidates <> missing)
         renamed <- tcg_rn_decls <$> getGblEnv
         let globals = filter ((`Set.notMember` circular) . fst) typed
             -- See Note [Writing a proof as a term] in Data.CFTA.Gen.Synthesis.Dependent.
