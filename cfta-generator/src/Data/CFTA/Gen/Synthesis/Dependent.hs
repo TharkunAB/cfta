@@ -2487,7 +2487,9 @@ splitBranch problem variable typ constructor = do
                 { substitutionIndices =
                     Map.insert variable value (Map.map (substituteIndex dependent) (substitutionIndices unifier)) <> dependent
                 }
-        fieldTypes = [resolveType refinement (renamed fieldType) | (_, fieldType) <- fields]
+        -- The normal form writes a section of the equality as the equality
+        -- (Note [Sections of the equality]), so that such a field is a hypothesis.
+        fieldTypes = [normalType (problemEquations problem) (resolveType refinement (renamed fieldType)) | (_, fieldType) <- fields]
         (equalities, others) = partition (isJust . equalitySides . snd) (zip fieldNames fieldTypes)
         refined = refineProblem refinement problem{problemScope = Map.delete variable scope}
     pure
