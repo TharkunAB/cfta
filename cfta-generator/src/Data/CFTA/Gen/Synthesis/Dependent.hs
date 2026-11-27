@@ -1449,7 +1449,8 @@ goalAutomaton limits problem root = rounds 0 Map.empty [root]
         [ substitution
         | Just matched <- [matchTypeLoosely (binders component) emptySubstitution (componentResult component) state]
         , fromScope <- foldM (bindFromScope component) matched [typ | Argument typ <- componentParameters component]
-        , substitution <- foldM bindWitness fromScope [name | Foreach name _ <- componentParameters component]
+        , fromEqualities <- foldM (bindFromEquality component) fromScope [typ | Argument typ <- componentParameters component]
+        , substitution <- foldM bindWitness fromEqualities [(name, typ) | Foreach name typ <- componentParameters component]
         , normalType equations (substituteType substitution (componentResult component)) == state
         , typedBindings
             problem
@@ -1477,12 +1478,30 @@ goalAutomaton limits problem root = rounds 0 Map.empty [root]
                 ] of
                 [] -> [substitution]
                 found -> found
+    -- A parameter of an equality type binds a variable that only one side
+    -- has to the other side, as Refl proves it. See Note [Witnesses].
+    bindFromEquality component substitution typ
+        | Just (left, right) <- equalitySides (normalType equations (substituteType substitution typ)) =
+            case mapMaybe
+                (\(pattern, term) -> matchIndex (unboundIn pattern) substitution pattern term)
+                [ (side, other)
+                | (side, other) <- [(left, right), (right, left)]
+                , not (Set.null (unboundIn side))
+                , Set.null (unboundIn other)
+                ] of
+                [] -> [substitution]
+                found -> found
+        | otherwise = [substitution]
+      where
+        unboundIn index = unbound component substitution (TIndex index)
     -- See Note [Witnesses].
-    bindWitness substitution name
+    bindWitness substitution (name, typ)
         | name `Map.member` substitutionIndices substitution = [substitution]
         | otherwise =
-            [ substitution{substitutionIndices = Map.insert name (IVar scoped) (substitutionIndices substitution)}
-            | scoped <- Map.keys (problemScope problem)
+            [ substitution{substitutionIndices = Map.insert name witness (substitutionIndices substitution)}
+            | witness <-
+                map IVar (Map.keys (problemScope problem))
+                    <> [ICall function [] | TCon "->" _ <- [typ], function <- Map.keys (problemSchemes problem)]
             ]
     unbound component substitution typ =
         Set.filter
@@ -1522,9 +1541,25 @@ When neither the result nor a variable of the scope for an ordinary
 parameter binds the witness, the use takes each variable of the scope as the
 witness, and the check of the typed bindings (Note [Typed bindings]) keeps
 the variables of its type. So composeSigma g f x = _ gets g (Pair x (f x)).
-A witness that is not a variable of the scope, as the VNil of
-Pair VNil (Pair xs Refl) or the call of Pair (size xs) (fromListVec xs), is
-not found.
+A witness of a function type can also be a function or a constructor with a
+scheme, as the swapEither of
+
+    MkIso :: foreach (to :: a -> b) -> foreach (from :: b -> a)
+          -> (foreach (x :: a) -> from (to x) :~: x)
+          -> (foreach (y :: b) -> to (from y) :~: y) -> Iso a b
+    sumCommIso = MkIso swapEither swapEither swapEitherInvolutive swapEitherInvolutive
+
+The check of the typed bindings keeps the functions of the witness's type,
+and the bindings make the types of the later parameters.
+
+A parameter of an equality type whose one side has a witness and whose
+other side has no variable without a binding binds the witness by matching
+the side against the other side, as Refl proves it:
+
+    plusExists m n = Pair (plus m n) Refl    for Sigma Nat (\k -> plus m n :~: k)
+
+A witness that is another term, as the VNil of Pair VNil (Pair xs Refl) or
+the call of Pair (size xs) (fromListVec xs), is not found.
 -}
 
 {- Note [Type arguments of a use]
