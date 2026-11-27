@@ -9,14 +9,14 @@
 #
 # The plugin is in the OPTIONS_GHC pragma of a module, so that the plugin runs
 # on the module and not on dependent-base. The modules of dependent-base come
-# from its checkout. They compile at -O0, because with -fno-code their
-# interfaces lack checked equations (pita-notes.md, entry 12). With --accept,
-# the script writes the golden files.
+# from its checkout, or from the source directory PITA_BASE. They compile at
+# -O0, because with -fno-code their interfaces lack checked equations
+# (pita-notes.md, entry 12). With --accept, the script writes the golden files.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 root=$(cd "$here/../../.." && pwd)
 ghc=$HOME/Code/ghc/_build/current/source/_build/stage1/bin/ghc
-base=$HOME/Code/dependent-base/src
+base=${PITA_BASE:-$HOME/Code/dependent-base/src}
 defs=$root/cfta-generator/examples/dependent-haskell
 paths=(-i"$here" -i"$defs" -i"$base")
 out=$(mktemp -d)
