@@ -977,6 +977,7 @@ holeProblem context = do
         _ -> False
     isDependentFunction typ = case typ of
         Dependent.TCon "foreach" _ -> True
+        Dependent.TCon "forall" _ -> True
         _ -> False
     named variable = Map.findWithDefault (nameOf variable) (getKey (getUnique variable)) (contextNames context)
     given = substituteGivens named (map fst (contextLocals context)) (contextGivens context)
@@ -1269,11 +1270,21 @@ typeOf named typ = case typ of
                 , Dependent.substituteType (Dependent.Substitution (Map.singleton (named binder) (IVar bound)) Map.empty) body'
                 ]
             )
+    -- A polymorphic type inside a type, as the f :: forall x. p x -> q x of
+    -- mapAll f (AllCons px pxs) = _. See Note [Dependent function types].
+    ForAllTy _ (Bndr variable _) body -> do
+        body' <- typeOf named body
+        let bound = "%" <> Text.pack (show (piDepth body'))
+            renamed =
+                Dependent.Substitution
+                    (Map.singleton (named variable) (IVar bound))
+                    (Map.singleton (named variable) (Dependent.TVar bound))
+        pure (Dependent.TCon "forall" [Dependent.TIndex (IVar bound), Dependent.substituteType renamed body'])
     _ -> Dependent.TIndex <$> indexOf named typ
   where
     isType variable = typeKind (TyVarTy variable) `eqType` liftedTypeKind
     piDepth typ' = case typ' of
-        Dependent.TCon "foreach" (_ : rest) -> 1 + maximum (0 : map piDepth rest)
+        Dependent.TCon binding (_ : rest) | binding `elem` ["foreach", "forall"] -> 1 + maximum (0 : map piDepth rest)
         Dependent.TCon _ arguments -> maximum (0 : map piDepth arguments)
         _ -> 0 :: Int
     argument a
@@ -1297,6 +1308,12 @@ that a recursive call can pass it on (congRename eq l), and a component, so
 that the search can apply it (eq x). A state of such a type gets a lambda
 (Note [Lambdas] in Data.CFTA.Gen.Synthesis.Dependent), as
 \x -> congExt eq x.
+
+A polymorphic type inside a type, as the f :: forall x. p x -> q x of
+mapAll :: (forall x. p x -> q x) -> All p xs -> All q xs, is the same: a type
+constructor "forall" with the binder and the body, and the binder has the
+name %k. So the recursive call of mapAll f (AllCons px pxs) = _ passes f on,
+and the search applies f to px.
 -}
 
 -- | A GHC type as an index term. See Note [A hole as a problem].

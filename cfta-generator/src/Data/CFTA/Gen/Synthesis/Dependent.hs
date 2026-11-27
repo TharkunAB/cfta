@@ -2330,6 +2330,8 @@ functionParts :: Type -> Maybe (Maybe Name, Type, Type)
 functionParts typ = case typ of
     TCon "->" [argument, result] -> Just (Nothing, argument, result)
     TCon "foreach" [TIndex (IVar binder), argument, body] -> Just (Just binder, argument, body)
+    -- A polymorphic type: its binder is a rigid variable of the body.
+    TCon "forall" [_, body] -> functionParts body
     _ -> Nothing
 
 -- | The pattern of a lambda: a name, or a pair of names. See Note [Lambdas].
