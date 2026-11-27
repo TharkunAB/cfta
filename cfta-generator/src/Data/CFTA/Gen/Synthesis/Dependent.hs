@@ -613,6 +613,11 @@ data Step
       derivation of the result with them in scope. See Note [Lambdas].
       -}
       Lambda ![Name] !Derivation
+    | {- | A function that matches on its argument, as
+      @\\x -> case x of { Left p -> notP p; Right q -> notQ q }@: the name of
+      the argument and the split. See Note [Lambdas].
+      -}
+      LambdaSplit !Name !Text
     deriving (Eq, Ord, Show)
 
 {- | A derivation: a term of the automaton. 'renderDerivation' writes one as
@@ -1337,14 +1342,20 @@ goalAutomaton limits problem root = rounds 0 Map.empty [root]
                , body <- take 2 (derivations limits{limitStates = limitStates limits `div` 4} problem')
                ]
             -- See Note [Lambdas].
-            <> [ transition (Lambda names body) []
+            <> [ lambda'
                | Just (binder, argument, result) <- [functionParts state]
                , state /= normalType equations (problemGoal problem)
                , isNothing (equalitySides argument)
                , not (uninhabited problem argument)
                , limitStates limits >= 100
                , let (names, problem') = lambdaProblem problem binder argument result
-               , body <- take 2 (derivations limits{limitStates = limitStates limits `div` 4} problem')
+                     inner = limits{limitStates = limitStates limits `div` 4}
+                     bodies = take 2 (derivations inner problem')
+               , lambda' <- case (bodies, names) of
+                    ([], [name])
+                        | uninhabited problem result ->
+                            [transition (LambdaSplit name split) [] | split <- take 2 (splitsOn inner name problem')]
+                    _ -> [transition (Lambda names body) [] | body <- bodies]
                ]
             <> [ transition (Use Lemma (componentUseName component substitution) (applied component substitution) Forward) children
                | component <- usableComponents problem
@@ -1787,6 +1798,7 @@ derivationCost step costs = case step of
     Refl -> 0
     Intro body -> 1 + termCost body
     Lambda _ body -> 1 + termCost body
+    LambdaSplit _ _ -> 2
     _ -> 1 + sum costs
   where
     termCost (Node step' children) = derivationCost step' (map termCost children)
@@ -1821,6 +1833,7 @@ renderDerivation derivation = case derivation of
     Node (Intro body) _ -> "\\Refl -> " <> renderDerivation body
     -- See Note [Lambdas].
     Node (Lambda names body) _ -> lambdaTerm names (renderDerivation body)
+    Node (LambdaSplit name split) _ -> "\\" <> name <> " -> " <> split
     -- See Note [Transport].
     Node (Transport _ name arguments _) children
         | (proofs, [rest]) <- splitAt (length children - 1) children ->
@@ -1892,6 +1905,7 @@ renderTermWith visible (Node step children) = case step of
         | [child] <- children -> "case " <> term child <> " of Refl -> Refl"
     Intro body -> "\\Refl -> " <> term body
     Lambda names body -> lambdaTerm names (term body)
+    LambdaSplit name split -> "\\" <> name <> " -> " <> split
     Contradiction
         | [call] <- children -> "case " <> term call <> " of {}"
     _ -> renderDerivation (Node step children)
@@ -2010,7 +2024,7 @@ splitsWithin limits depth problem
     | depth <= 0 = []
     | otherwise =
         [ "case " <> scrutinee <> " of { " <> Text.intercalate "; " branches <> " }"
-        | (scrutinee, possible) <- variableSplits <> callSplits <> reflSplits <> hypothesisSplits
+        | (scrutinee, possible) <- variableSplits <> callSplits <> decisionSplits <> reflSplits <> hypothesisSplits
         , not (null possible)
         , branches <- combinations (map alternatives possible)
         ]
@@ -2028,6 +2042,20 @@ splitsWithin limits depth problem
         , isNothing (equalitySides typ)
         , Just constructors <- [datatypeName typ >>= (`Map.lookup` problemDatatypes problem)]
         ]
+    -- A call of a component whose result type has the type constructor of
+    -- the goal, as the decP x of decAll decP (x : xs) = _. See Note [Matches
+    -- on a recursive call].
+    decisionSplits =
+        [ (Text.unwords (componentName component : names), mapMaybe (splitBranch problem result typ) constructors)
+        | Just goal <- [datatypeName (problemGoal problem)]
+        , component <- usableComponents problem
+        , datatypeName (componentResult component) == Just goal
+        , componentName component `Set.notMember` constructorNames
+        , (names, typ) <- scopeCalls problem component
+        , not (null names)
+        , Just constructors <- [datatypeName typ >>= (`Map.lookup` problemDatatypes problem)]
+        ]
+    constructorNames = Set.fromList (concat (Map.elems (problemDatatypes problem)))
     -- A call of an equality of two constructor terms has the one branch
     -- Refl, under the unifier of the two sides, and so does a call of a
     -- lemma from evidence whose unifier refines a type of the scope.
@@ -2057,6 +2085,23 @@ splitsWithin limits depth problem
         | body <- take branchAlternatives (candidates limits problem' <> splitsWithin limits (depth - 1) problem')
         ]
 
+{- | The splits of a problem on one variable of the scope, with no split in
+the branches. See Note [Lambdas].
+-}
+splitsOn :: Limits -> Name -> Problem -> [Text]
+splitsOn limits variable problem =
+    [ "case " <> variable <> " of { " <> Text.intercalate "; " branches <> " }"
+    | Just typ <- [Map.lookup variable (problemScope problem)]
+    , Just constructors <- [datatypeName typ >>= (`Map.lookup` problemDatatypes problem)]
+    , let possible = mapMaybe (splitBranch problem variable typ) constructors
+    , not (null possible)
+    , branches <-
+        combinations
+            [ [renderIndex value <> " -> " <> body | body <- take branchAlternatives (candidates limits problem')]
+            | (value, problem') <- possible
+            ]
+    ]
+
 {- Note [Matches on a recursive call]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 The step case of a decision procedure matches on its recursive call:
@@ -2074,6 +2119,19 @@ variable does (Note [Case splits]). A field of an equality type is a
 hypothesis of the branch, so the branch of Yes proves 'Succ m :~: 'Succ n
 from eq. The branch of No proves the negation with a match on Refl (Note
 [Matches on Refl]).
+
+A decision procedure also matches on the decisions of its parts:
+
+    decAll decP (x : xs) = case decP x of
+      No notPx -> No (\x' -> case x' of { AllCons px _ -> notPx px })
+      Yes px -> case decAll decP xs of ...
+
+So a split can also match on a call of a component whose result type has the
+type constructor of the goal, with a variable of the scope for each
+argument. A constructor is not such a component, and a call needs an
+argument: a definition with no parameters, as sumCommIso for the goal of
+isoRefl = _, decides nothing, and the splits on all of them took GHC out of
+memory.
 
 A call whose result is an equality of two constructor terms needs a match
 too: the goal b1 :~: b2 of synthUnique (SApp l1 _) (SApp l2 _) = _ follows
@@ -2324,6 +2382,16 @@ instead, and an argument with no value an Absurd.
 A Lambda whose body applies names and type applications to the binder last
 is written as the application without the binder (eta reduction), as
 congSubst singleAsConsAt b for congSubst (\x -> singleAsConsAt x) b.
+
+A state of a negation, a function type whose result has no value, gets a
+LambdaSplit when the body of its Lambda has no derivation: a lambda whose
+body is a split on its argument, with a branch for each constructor and no
+split in the branches (Note [Case splits]), as
+
+    No (\x -> case x of { Left x' -> notP x'; Right x' -> notQ x' })    for Dec (Either p q)
+
+A state gets a LambdaSplit for each of the first two splits, and each branch
+is a search with a quarter of the states, as the body of a Lambda is.
 
 The goal itself gets no Lambda: the host introduces the binders of a goal of
 a function type, with a whole search for the body, the induction hypothesis
