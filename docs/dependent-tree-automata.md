@@ -678,6 +678,8 @@ dependent-base (`c4bdeec`), the plugin at `b8e837a83` gets these numbers:
 | --- | --- | --- | --- | --- |
 | PLFH `c391b01` | 301 | 240 | 163 | 29 |
 | dependent-base `c4bdeec` | 385 | 368 | 298 | 0 |
+| PLFH `c391b01`, Wave 18 | 301 | 268 | 183 | 0 |
+| dependent-base `c4bdeec`, Wave 18 | 385 | 369 | 298 | 0 |
 
 GHC reports no hole for 29 holes of PLFH: `Substitution.hs` and
 `Denotational.hs` of `c391b01` do not compile on `66f71ab0eb`, also without
@@ -690,6 +692,14 @@ The 79 new holes get 54 fits. Of the 384 holes that dependent-base
 `c4bdeec` and `3431c94` have in common, one gains a fit: `zipVec (VCons x xs)
 (VCons y ys) = _` ends within the time limit now and gets `snocVec (zipVec xs ys)
 ((,) x y)`, a program of the right type that is the wrong function.
+
+On Wave 18 (`d97fedfd48`), with the plugin at `0456301c1` and the fix of
+retained matches after it, both chapters of PLFH compile, and the 29 holes
+get 28 fits; no hole loses its fit. dependent-base gains
+`case splitAllAppend xs rest of { (r1, r2) -> (,) (AllCons px r1) r2 }` for
+`splitAllAppend (_ : xs) (AllCons px rest) = _`. Its row counts
+`decLE (Succ m) (Succ n) = _`, which takes 94 s of CPU time alone and
+reached the limit in the run of all holes under a load average of 10.
 
 Not yet done:
 
