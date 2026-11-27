@@ -39,7 +39,7 @@ import Data.Data (Data, Typeable, cast, gmapQ)
 import Data.Function (on)
 import Data.List (isPrefixOf, nubBy)
 import qualified Data.Map.Strict as Map
-import Data.Maybe (catMaybes, fromMaybe, listToMaybe, mapMaybe, maybeToList)
+import Data.Maybe (catMaybes, fromMaybe, isNothing, listToMaybe, mapMaybe, maybeToList)
 import qualified Data.Set as Set
 import Data.Text (Text)
 import qualified Data.Text as Text
@@ -357,6 +357,22 @@ proofs options candidates hole = case th_hole hole of
             Just problem' ->
                 let found = Dependent.search limits problem'
                  in show problem' <> "\nPiTA: " <> show (Dependent.searchStates found) <> " states"
+        -- The local variables and the definition whose types do not translate.
+        when (optionDebug options) . liftIO $
+            mapM_
+                ( \(name, typ) ->
+                    hPutStrLn
+                        stderr
+                        ("PiTA: the type does not translate: " <> Text.unpack name <> " :: " <> unwords (words (showPprUnsafe typ)))
+                )
+                ( [local | local@(_, typ) <- locals, isNothing (typeOf nameOf typ), isNothing (componentOf "" typ)]
+                    <> [ (name, typ)
+                       | Just problem' <- [problem]
+                       , isNothing (problemInduction problem')
+                       , Just (name, _) <- [contextClause context]
+                       , Just typ <- [lookup name (contextGlobals context) <|> lookup name locals]
+                       ]
+                )
         forM_ lambdaProblem $ \problem' ->
             when (optionDebug options) . liftIO . hPutStrLn stderr $
                 "PiTA: the body of \\" <> Text.unpack (Text.unwords lambdaNames) <> ": " <> show problem'
