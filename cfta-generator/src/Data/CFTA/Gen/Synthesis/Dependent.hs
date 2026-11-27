@@ -697,8 +697,9 @@ problemRules problem =
   where
     equations = problemEquations problem
     -- An ordinary argument of a lemma is a child proof when it is an
-    -- equality, and else a variable of the scope. See Note [Bindings from
-    -- fixed arguments].
+    -- equality, a child proof or a variable of the scope when it is of a
+    -- dependent function type, and else a variable of the scope. See Note
+    -- [Bindings from fixed arguments].
     lemmaRules = lemmaRulesWith Lemma (const True)
     -- A rule of a lemma or of a mutual call, with a condition on the values
     -- of its slots.
@@ -720,7 +721,9 @@ problemRules problem =
         Foreach name _ -> [Dependent name]
         Argument typ
             | isJust (equalitySides (normalType equations typ)) -> [Ordinary]
-            | otherwise -> [Fixed (IVar name) | (name, scoped) <- Map.toList (problemScope problem), sameHead typ scoped]
+            | TCon "foreach" _ <- normalType equations typ -> Ordinary : fixedSlots typ
+            | otherwise -> fixedSlots typ
+    fixedSlots typ = [Fixed (IVar name) | (name, scoped) <- Map.toList (problemScope problem), sameHead typ scoped]
     sameHead typ scoped = case (typ, normalType equations scoped) of
         (TCon name _, TCon name' _) -> name == name'
         _ -> False
@@ -828,6 +831,13 @@ A lemma from evidence, as bumpDeterm :: BumpFin c x y1 -> BumpFin c x y2 ->
 y1 :~: y2, has the same problem. Each of its ordinary parameters that is not
 an equality is a fixed variable of the scope with the same type constructor,
 in each combination that matches.
+
+An ordinary parameter of a dependent function type, as the SubEq s1 s2 of
+congSubst :: SubEq s1 s2 -> foreach (t :: UTerm m) -> substU s1 t :~: substU
+s2 t, is also a child proof, as an equality is. A Lambda proves it, or a
+variable of the scope with its type. Without this, a lemma with such a
+parameter has no rule when no variable of the scope has its type, and
+substSingleAsCons b = congSubst singleAsConsAt b has no candidate.
 -}
 
 {- | The components that a derivation can use: each component of the
