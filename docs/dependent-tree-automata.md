@@ -513,7 +513,14 @@ Refl`), and two holes of a `foreach` type: a lemma without its binders
 (`lengthAppend`), and a lambda with a split and the induction hypothesis
 (`\m -> case m of { Zero -> Refl; Succ m' -> ... minSizeSucc m' ... }`),
 and an application of local variables of dependent function types
-(`g x (f x)`). Three definitions of a cycle whose calls would loop are not fits:
+(`g x (f x)`). Four holes cover the round of 2026-11-27: a negation that
+splits on its argument (`No (\x -> case x of { Left x1 -> notP x1; Right x1
+-> notQ x1 })`), a witness that an equality argument fixes (`Same (plus n
+Zero) Refl`), functions as the witnesses of a record (`MkIso flipBool flipBool
+flipBoolTwice flipBoolTwice`), and a membership in the empty list
+(`\case {}` for `Elem x '[] -> Void`). The search knows the fields of a
+constructor only from a candidate, so the last hole needs `Here` and
+`There` in scope. Three definitions of a cycle whose calls would loop are not fits:
 `minSizeUp`, which calls the hole's definition with a larger argument,
 `tokenGrow`, which grows that argument in a call of itself, and `tokenSame`,
 which passes a variable of a case on its parameter. In `PiTANoRefl.hs`,

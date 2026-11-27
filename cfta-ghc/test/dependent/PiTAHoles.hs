@@ -8,6 +8,7 @@ import Data.Void (Void)
 import GHC.Sigma (Sigma (Pair))
 import Data.Type.Equality (sym)
 import Data.List.Dependent (append, size, takeSize)
+import Data.List.Dependent.All (Any (..), Elem)
 import Data.List.Dependent.Properties
     ( appendAssoc
     , lengthAppend
@@ -177,3 +178,42 @@ mapList f (x : xs) = f x : mapList f xs
 mapListEq :: forall a b (f :: a -> b) (g :: a -> b). (foreach (x :: a) -> f x :~: g x) -> foreach (xs :: [a]) -> mapList f xs :~: mapList g xs
 mapListEq _ [] = Refl
 mapListEq eq (x : xs) = _
+
+-- A negation whose argument has two constructors: the lambda splits on it.
+decEither :: Dec p -> Dec q -> Dec (Either p q)
+decEither (Yes p) _ = Yes (Left p)
+decEither (No _) (Yes q) = Yes (Right q)
+decEither (No notP) (No notQ) = _
+
+-- A witness that an equality argument fixes: Same (plus n 'Zero) Refl.
+data Same (x :: Nat) where
+    Same :: foreach (y :: Nat) -> x :~: y -> Same x
+
+sameOf :: foreach (n :: Nat) -> Same (plus n 'Zero)
+sameOf n = _
+
+-- Functions as the witnesses of the dependent fields of a record.
+data Iso a b where
+    MkIso
+        :: foreach (to :: a -> b)
+        -> foreach (from :: b -> a)
+        -> (foreach (x :: a) -> from (to x) :~: x)
+        -> (foreach (y :: b) -> to (from y) :~: y)
+        -> Iso a b
+
+flipBool :: Bool -> Bool
+flipBool True = False
+flipBool False = True
+
+flipBoolTwice :: foreach (b :: Bool) -> flipBool (flipBool b) :~: b
+flipBoolTwice True = Refl
+flipBoolTwice False = Refl
+
+flipIso :: Iso Bool Bool
+flipIso = _
+
+-- A section of the equality: Elem x '[] is Any ((:~:) x) '[], which has no
+-- value. The search knows the fields of a constructor only from a candidate,
+-- so the module imports Here and There.
+notElemNil :: forall a (x :: a). Elem x '[] -> Void
+notElemNil = _
