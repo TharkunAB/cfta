@@ -1311,6 +1311,10 @@ indexOf named typ = case typ of
             ICon (nameOf dataCon) <$> traverse (indexOf named) (filterOutInvisibleTypes constructor arguments)
         | isFamilyTyCon constructor ->
             ICall (functionName constructor) <$> traverse (indexOf named) (filterOutInvisibleTypes constructor arguments)
+        -- A section of the equality, as the (:~:) x of In x xs = Any ((:~:) x)
+        -- xs. See Note [Sections of the equality] in Data.CFTA.Gen.Synthesis.Dependent.
+        | nameOf constructor == ":~:" ->
+            ICon ":~:" <$> traverse (indexOf named) (filterOutInvisibleTypes constructor arguments)
     -- A call of a variable: f x is TermAppTy f x for a term variable f, and a
     -- further argument or a type variable's argument is an AppTy.
     TermAppTy function argument -> (\argument' -> ICall (named function) [argument']) <$> indexOf named argument

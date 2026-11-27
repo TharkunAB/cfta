@@ -176,12 +176,32 @@ normalForm equations = go
                     go (substituteIndex bindings (equationResult equation))
             _ -> pick (equation : earlier) later
 
--- | The normal form of each index term in a type.
+{- | The normal form of each index term in a type. An index term that is an
+equality is the equality type. See Note [Sections of the equality].
+-}
 normalType :: Equations -> Type -> Type
 normalType equations typ = case typ of
     TCon constructor arguments -> TCon constructor (map (normalType equations) arguments)
     TVar _ -> typ
-    TIndex index -> TIndex (normalForm equations index)
+    TIndex index -> case normalForm equations index of
+        ICon ":~:" [left, right] -> TCon ":~:" [TIndex left, TIndex right]
+        index' -> TIndex index'
+
+{- Note [Sections of the equality]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+A membership is an Any of a section of the equality:
+
+    type In x xs = Any ((:~:) x) xs
+    data Any p xs where
+        Here :: p x -> Any p (x : xs)
+        There :: Any p xs -> Any p (x : xs)
+
+The host writes the section (:~:) x as the index term ICon ":~:" [x], so
+that the type In x xs translates. The field type p x of Here is then the
+index term ICon ":~:" [x, y] under the binding of p, and the normal form
+of a type writes it as the equality x :~: y. Without the section, a goal
+as Dec (In x '[]) and a variable as i :: In x xs did not translate.
+-}
 
 -- | The bindings of the pattern variables when the patterns match the arguments.
 matchPatterns :: [Pattern] -> [Index] -> Maybe (Map Name Index)
