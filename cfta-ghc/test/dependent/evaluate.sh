@@ -22,15 +22,20 @@ if [ "${1:-}" = --run ]; then
     tree=${PITA_TREE:-${PITA_DOCS:-$HOME/Code/ghc/docs/dependent-haskell}/plfh/hs}
     cfta=${PITA_CFTA:-$(cd "$here/../../.." && pwd)}
     revision() { git -C "$1" rev-parse HEAD 2> /dev/null || echo "not a git tree"; }
+    # The compiler's own record of its commit, when the source has no git metadata.
+    compiler() {
+        git -C "$ghc_source" rev-parse HEAD 2> /dev/null ||
+            "$ghc_source/_build/stage1/bin/ghc" --info | sed -n 's/.*"Project Git commit id","\([0-9a-f]*\)".*/\1 (ghc --info)/p'
+    }
     {
-        echo "compiler $(revision "$ghc_source")"
+        echo "compiler $(compiler)"
         echo "cfta $(revision "$cfta")$(git -C "$cfta" diff --quiet HEAD -- 2> /dev/null || echo " with changes")"
         echo "corpus $tree $(revision "$tree")"
     } > "$out.rev"
     start=$(date +%s)
     status=0
     python3 -I "$here/evaluate.py" "$out" "$@" > "$out.log" 2>&1 || status=$?
-    echo "compiler at the end $(revision "$ghc_source")" >> "$out.rev"
+    echo "compiler at the end $(compiler)" >> "$out.rev"
     echo "seconds $(($(date +%s) - start)) exit $status" >> "$out.rev"
     exit "$status"
 fi
