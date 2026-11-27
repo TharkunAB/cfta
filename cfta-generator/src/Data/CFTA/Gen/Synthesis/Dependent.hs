@@ -1595,7 +1595,11 @@ type variable:
         extsRen :: forall m n (r :: Rename m n).
                    foreach (x :: Fin ('Succ m)) -> extsU (ren r) x :~: ren (extU r) x
 
-    GHC infers no binding.
+    GHC infers no binding. Neither does it for a type variable that the
+    type has only inside a section of the equality (Note [Sections of the
+    equality]), as the y of f :: forall y. Elem y (x : xs) -> p y in
+    tabulateAll (x : xs) f = _: GHC rejects f (Here Refl), and accepts
+    f @x (Here Refl).
 
 So a type variable needs a type application when its binding is a call and
 the type has the variable only as the head of a call or inside the arguments
@@ -1633,6 +1637,8 @@ typeArgumentsOf component =
         TIndex index -> inIndex index
     inIndex index = case index of
         IVar name -> Map.singleton name Directly
+        -- GHC infers no variable of a section of the equality.
+        ICon ":~:" [_] -> Map.empty
         ICon _ arguments -> Map.unionsWith max (map inIndex arguments)
         ICall function _ -> Map.singleton function Head
 
@@ -1656,6 +1662,8 @@ typeApplied name variables substitution =
   where
     arguments = [(Map.lookup variable (substitutionIndices substitution), occurrence) | (variable, occurrence) <- variables]
     needed (binding, occurrence) = case binding of
+        -- A binder of a type (%k) has no name in the source.
+        Just value | any ("%" `Text.isPrefixOf`) (indexVariables value) -> False
         Just (ICall _ _) -> occurrence /= Directly
         Just _ -> occurrence == Inside
         Nothing -> False

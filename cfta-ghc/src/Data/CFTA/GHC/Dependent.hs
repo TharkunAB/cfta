@@ -1051,6 +1051,7 @@ holeProblem context = do
         _ -> []
     functionArguments typ = case typ of
         Dependent.TCon "->" [argument, result] -> argument : functionArguments result
+        Dependent.TCon "forall" [_, body] -> functionArguments body
         _ -> []
     -- An equality of two variables from equalities only, as Refl, sym, and
     -- trans: the search has these steps itself. A lemma from evidence, as
