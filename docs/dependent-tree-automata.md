@@ -682,7 +682,7 @@ dependent-base (`c4bdeec`), the plugin at `b8e837a83` gets these numbers:
 | dependent-base `c4bdeec`, Wave 18 | 385 | 369 | 298 | 0 |
 | PLFH `33791c5`, `4f37fd3c37` | 301 | 273 | 189 | 0 |
 | dependent-base `c6cc557`, `4f37fd3c37` | 385 | 369 | 298 | 0 |
-| PLFH `33791c5`, `b1b9a0d10b` | 301 | 278 | 190 | 0 |
+| PLFH `33791c5`, `b1b9a0d10b` | 301 | 279 | 190 | 0 |
 | dependent-base `c6cc557`, `b1b9a0d10b` | 385 | 376 | 320 | 0 |
 
 GHC reports no hole for 29 holes of PLFH: `Substitution.hs` and
@@ -722,7 +722,7 @@ stored fits with the fixed filter. The rows before it come from the old
 filter, and the Wave 18 row counts `decLE (Succ m) (Succ n) = _` in its
 place.
 
-On `b1b9a0d10b`, the plugin at `d79c708f4` gets these changes:
+On `b1b9a0d10b`, the plugin at `d0c6489f0` gets these changes:
 
 * A saturated tuple constructor is a tuple, as `(f x, g y)`, so 18 more
   fits of dependent-base are the original proof.
@@ -741,6 +741,9 @@ On `b1b9a0d10b`, the plugin at `d79c708f4` gets these changes:
   c2`, is a component, and it rewrites a subterm toward the right side
   (Note [Rewrites from a variable]): `canBinEq c1 c2 Refl = _`, `canIrr
   (CanOne p1) c2 = _`, and the two step cases of `oneIrr` get their proofs.
+* A type variable that only the result of a lemma has gets a type
+  application (Note [Type arguments of a use]): `membershipRoundTrip (There
+  r) = _` gets `case membershipRoundTrip @_ @d r of Refl -> Refl`.
 
 `decLE (Succ m) (Succ n) = _` ends within the time limit in this run.
 
