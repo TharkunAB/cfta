@@ -2664,7 +2664,13 @@ splitBranch problem variable typ constructor = do
     let scope = problemScope problem
         types = problemGoal problem : Map.elems scope <> map snd (problemHypotheses problem)
         indexNames = Set.unions (map typeIndexVariables types)
-        taken = Map.keysSet scope <> Set.unions (map typeVariablesOf types) <> indexNames
+        -- A hypothesis is a variable too: the inner split of decEqTy (TArr a1
+        -- a2) (TArr b1 b2) = _ shadowed the field r1 :: a1 :~: b1.
+        taken =
+            Map.keysSet scope
+                <> Set.fromList (map fst (problemHypotheses problem))
+                <> Set.unions (map typeVariablesOf types)
+                <> indexNames
         renaming = Map.fromList (zip variables (freshNames taken variables))
         renamed =
             substituteType (Substitution (IVar <$> renaming) (TVar <$> renaming))

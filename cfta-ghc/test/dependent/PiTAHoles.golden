@@ -44,9 +44,9 @@ Found hole: _ :: Dec (Succ m2 :~: Succ n2)
         case decEqNat m n of { Yes r1 -> Yes (case r1 of Refl -> Refl); No r1 -> No (\Refl -> r1 Refl) }
         case decEqNat m n of { Yes r1 -> Yes (cong Succ r1); No r1 -> No (\Refl -> r1 Refl) }
         case decEqNat m n of { Yes r1 -> (case r1 of Refl -> Yes Refl); No r1 -> No (\Refl -> r1 Refl) }
-        case decEqNat m m of { Yes r1 -> (case decEqNat m n of { Yes r1 -> Yes (case r1 of Refl -> Refl); No r1 -> No (\Refl -> r1 Refl) }); No r1 -> (case r1 Refl of {}) }
-        case decEqNat m m of { Yes r1 -> (case decEqNat m n of { Yes r1 -> Yes (case r1 of Refl -> Refl); No r1 -> No (\Refl -> r1 Refl) }); No r1 -> No (\Refl -> r1 Refl) }
-        case decEqNat m m of { Yes r1 -> (case decEqNat m n of { Yes r1 -> Yes (cong Succ r1); No r1 -> No (\Refl -> r1 Refl) }); No r1 -> (case r1 Refl of {}) }
+        case decEqNat m m of { Yes r1 -> (case decEqNat m n of { Yes r1' -> Yes (case r1' of Refl -> Refl); No r1' -> No (\Refl -> r1' Refl) }); No r1 -> (case r1 Refl of {}) }
+        case decEqNat m m of { Yes r1 -> (case decEqNat m n of { Yes r1' -> Yes (case r1' of Refl -> Refl); No r1' -> No (\Refl -> r1' Refl) }); No r1 -> No (\Refl -> r1 Refl) }
+        case decEqNat m m of { Yes r1 -> (case decEqNat m n of { Yes r1' -> Yes (cong Succ r1'); No r1' -> No (\Refl -> r1' Refl) }); No r1 -> (case r1 Refl of {}) }
 
 Found hole: _ :: (_ : (xs1 ++ [])) :~: (_ : xs1)
         case appendNilR xs of Refl -> Refl
