@@ -123,18 +123,15 @@ def clauses(lines, names):
 
 
 def pita_fits(fits):
-    """The fits of the plugin: one line each, with no type. GHC's own fits have
-    a type, and the refinement fits come after their header. A stored fit is
-    one entry (see fits_of); an older run stored lines, and a continuation
-    line of GHC starts with one of the prefixes."""
+    """The fits of the plugin: the fits with no type. Each fit is one entry with
+    its continuation lines (see fits_of), so each of GHC's own fits has its
+    type. The refinement fits come after their header."""
     out = []
-    for i, f in enumerate(fits):
+    for f in fits:
         if "Valid refinement hole fits include" in f:
             break
-        wrapped = i + 1 < len(fits) and fits[i + 1].startswith(("::", "->"))
-        if "::" in f or wrapped or f.startswith(("(", "->", "where ", "with ", "forall", "foreach")):
-            continue
-        out.append(f)
+        if "::" not in f:
+            out.append(f)
     return out
 
 
