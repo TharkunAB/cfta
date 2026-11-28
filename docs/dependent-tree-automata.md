@@ -682,7 +682,7 @@ dependent-base (`c4bdeec`), the plugin at `b8e837a83` gets these numbers:
 | dependent-base `c4bdeec`, Wave 18 | 385 | 369 | 298 | 0 |
 | PLFH `33791c5`, `4f37fd3c37` | 301 | 273 | 189 | 0 |
 | dependent-base `c6cc557`, `4f37fd3c37` | 385 | 369 | 298 | 0 |
-| PLFH `33791c5`, `b1b9a0d10b` | 301 | 281 | 190 | 0 |
+| PLFH `33791c5`, `b1b9a0d10b` | 301 | 282 | 190 | 0 |
 | dependent-base `c6cc557`, `b1b9a0d10b` | 385 | 376 | 322 | 0 |
 
 GHC reports no hole for 29 holes of PLFH: `Substitution.hs` and
@@ -722,7 +722,7 @@ stored fits with the fixed filter. The rows before it come from the old
 filter, and the Wave 18 row counts `decLE (Succ m) (Succ n) = _` in its
 place.
 
-On `b1b9a0d10b`, the plugin at `a77a0d6de` gets these changes:
+On `b1b9a0d10b`, the plugin at `ad78db845` gets these changes:
 
 * A saturated tuple constructor is a tuple, as `(f x, g y)`, so 18 more
   fits of dependent-base are the original proof.
@@ -748,6 +748,8 @@ On `b1b9a0d10b`, the plugin at `a77a0d6de` gets these changes:
   `foldrMonoidSeed` and `foldrMonoidAppend` get the induction hypothesis,
   as `case foldrMonoidSeed f z m xs w of Refl -> case assoc x (foldr f z xs)
   w of Refl -> Refl`.
+* The fields of a split do not take the names of hypotheses: `decEqTy (TArr
+  a1 a2) (TArr b1 b2) = _` gets its proof, with the fields `r1` and `r1'`.
 
 `decLE (Succ m) (Succ n) = _` ends within the time limit in this run.
 
