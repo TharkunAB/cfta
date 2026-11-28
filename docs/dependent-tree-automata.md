@@ -751,6 +751,36 @@ On `b1b9a0d10b`, the plugin at `ad78db845` gets these changes:
 * The fields of a split do not take the names of hypotheses: `decEqTy (TArr
   a1 a2) (TArr b1 b2) = _` gets its proof, with the fields `r1` and `r1'`.
 
+Some causes in the lists of misses above were wrong. The AnyWitnessIso
+proofs needed a type application of a variable that only the result of the
+lemma has, not a kind. The Quantifiers proofs needed `canIrr` and `oneIrr`
+as components, which the plugin dropped as combinators. The step cases of
+`foldrMonoidSeed` and `foldrMonoidAppend` had an as-pattern, which did not
+translate. `decEqTy (TArr a1 a2) (TArr b1 b2) = _` was not too deep: a field
+hid a hypothesis of the same name.
+
+The 19 misses of PLFH on `b1b9a0d10b`:
+
+* Four holes whose lemma is not in scope at the hole (entry 17):
+  `synthUnique`, `normalPar`, `normalNoBetaSteps`, and `selfAppEval`.
+* Ten proofs of Substitution, as `subId (ULam b) = _`. `substitution n l
+  t = _` reaches the time limit.
+* `anyRoundTrip r = _` (a match on the result of a lemma), `samePlus` (a
+  proof by function extensionality), `toFromDoubleOne` and
+  `uniqueNormalForm` (matches on the result of a lemma with an existential
+  field), and `swapTyping` (a `where` definition).
+
+The 9 misses of dependent-base on `b1b9a0d10b`:
+
+* Three goals of a `some` type: `packListVec` and both clauses of
+  `splitAtAppendVec`. The lambda of the `some` type is a family whose
+  equation gives a type, as `Vec a n`, and the plugin translates no such
+  equation, so the goal does not reduce.
+* `isoRefl` (the `id` of base has no equations) and `isoTrans` (its
+  functions are compositions).
+* `rewrite` and `withEquality`, whose definition is `gcastWith`, `fin (type
+  k)` (a type argument), and `shuntAppend`.
+
 `decLE (Succ m) (Succ n) = _` ends within the time limit in this run.
 
 Not yet done:
