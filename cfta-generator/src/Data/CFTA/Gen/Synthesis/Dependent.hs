@@ -1602,15 +1602,20 @@ the side against the other side, as Refl proves it:
 A witness of a parameter that the result type does not name can also be a
 constructor with no argument, or a function or a constructor with one
 argument applied to a variable of the scope, when the schemes and the scope
-give the term a type: the VNil of
+give the term a type, as the f x of
 
-    splitAtAppendVec Zero xs = Pair VNil (Pair xs Refl)
+    mapSigma f g (Pair x px) = Pair (f x) (g x px)
 
-the size xs of packListVec xs = Pair (size xs) (fromListVec xs), and the
-f x of mapSigma f g (Pair x px) = Pair (f x) (g x px). A larger term is not
-a witness. The result type of fromListVec :: foreach (xs :: [a]) -> Vec a
-(size xs) names xs, so fromListVec [] is not a use for a goal Vec a 'Zero:
-VNil proves it.
+A larger term is not a witness. The result type of fromListVec :: foreach
+(xs :: [a]) -> Vec a (size xs) names xs, so fromListVec [] is not a use for
+a goal Vec a 'Zero: VNil proves it.
+
+The VNil of splitAtAppendVec Zero xs = Pair VNil (Pair xs Refl) and the
+size xs of packListVec xs = Pair (size xs) (fromListVec xs) are witnesses
+too, but the search does not find these proofs. Each goal is a some type,
+whose lambda the host gives as a family with an equation. The equation
+gives an index term, as Vec a n for SomeVec, and an index term does not
+match the type of the second argument of Pair, as Vec a (size xs).
 -}
 
 {- Note [Type arguments of a use]

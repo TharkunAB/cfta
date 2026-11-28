@@ -717,7 +717,10 @@ of the module, as `lookupAtUnique p1 p2`. At the hole, that definition is
 not in scope, because another definition uses the definition of the hole
 (entry 17). The dependent-base row counts the fit of `splitAllAppend []
 pys = _`, `(,) AllNil pys`, which the evaluator dropped before `177550d01`
-because the fit starts with a parenthesis.
+because the fit starts with a parenthesis. The row is a count of the run's
+stored fits with the fixed filter. The rows before it come from the old
+filter, and the Wave 18 row counts `decLE (Succ m) (Succ n) = _` in its
+place.
 
 On `b1b9a0d10b`, the plugin at `ac8dbbcd1` gets the same fits of PLFH.
 dependent-base gains two fits: `mapSigma f g (Pair x px) = _` gets `Pair
