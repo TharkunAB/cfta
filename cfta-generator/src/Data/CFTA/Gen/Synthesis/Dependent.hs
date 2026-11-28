@@ -1009,14 +1009,15 @@ usesAt problem rule (left, right) =
 
 {- | The rewrites of an index term by a rule: the direction, the bindings,
 and the other side in normal form, for each use whose side matches the term.
-A side that is a bare variable does not match. See Note [Rewrites from a
-variable].
+A side that is a bare variable matches only when the other side is one too
+and the rule has no ordinary parameter, toward the target. See Note
+[Rewrites from a variable].
 -}
 rewritesBy :: Problem -> Rule -> Maybe Index -> Index -> [(Direction, Substitution, Index)]
 rewritesBy problem rule target term =
     [ (direction, substitution, instantiated problem other substitution)
     | (direction, side, other) <- [(Forward, ruleLeft rule, ruleRight rule), (Backward, ruleRight rule, ruleLeft rule)]
-    , not (bareVariable side)
+    , not (bareVariable side) || (bareVariable other && null (ruleProofs rule) && isJust target && target /= Just term)
     , Just matched <- [matchIndex (ruleBinders rule) emptySubstitution side term]
     , Just completed <- [complete matched other]
     , let substitution = bindFromTypes problem rule completed
@@ -1079,6 +1080,19 @@ a detour that the shortest proofs do not take, and the most states of the
 automaton. So a rewrite does not start from a bare variable, as a trigger of
 E-matching in an SMT solver does not. A use of the equation that concludes
 the goal itself still matches both sides at once ('usesAt').
+
+A rule whose two sides are bare variables and that has no ordinary
+parameter, as the proof irrelevance
+
+    canIrr :: foreach (c1 c2 :: Can b) -> c1 :~: c2
+
+rewrites a subterm to the subterm of the right side of the goal at the same
+position, and nothing else. The types of the bindings decide whether it
+applies (Note [Typed bindings]). A rule with an ordinary parameter, as
+leAntisym :: LE m n -> LE n m -> m :~: n, does not: each of its rewrites
+adds the proofs of its parameters to the search, and mulDistribL (Succ m) n
+p = _ of dependent-base took ten times longer and lost its fit. So canBinEq c1 c2 Refl = _, with the goal
+Pair b1 c1 :~: Pair b1 c2, gets case canIrr c1 c2 of Refl -> Refl.
 -}
 
 -- | A side of a rule under the bindings, in normal form.
