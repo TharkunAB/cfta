@@ -1470,7 +1470,8 @@ goalAutomaton limits problem root = rounds 0 Map.empty [root]
         | Just matched <- [matchTypeLoosely (binders component) emptySubstitution (componentResult component) state]
         , fromScope <- foldM (bindFromScope component) matched [typ | Argument typ <- componentParameters component]
         , fromEqualities <- foldM (bindFromEquality component) fromScope [typ | Argument typ <- componentParameters component]
-        , substitution <- foldM bindWitness fromEqualities [(name, typ) | Foreach name typ <- componentParameters component]
+        , substitution <-
+            foldM (bindWitness component) fromEqualities [(name, typ) | Foreach name typ <- componentParameters component]
         , normalType equations (substituteType substitution (componentResult component)) == state
         , typedBindings
             problem
@@ -1515,14 +1516,35 @@ goalAutomaton limits problem root = rounds 0 Map.empty [root]
       where
         unboundIn index = unbound component substitution (TIndex index)
     -- See Note [Witnesses].
-    bindWitness substitution (name, typ)
+    bindWitness component substitution (name, typ)
         | name `Map.member` substitutionIndices substitution = [substitution]
         | otherwise =
             [ substitution{substitutionIndices = Map.insert name witness (substitutionIndices substitution)}
             | witness <-
                 map IVar (Map.keys (problemScope problem))
                     <> [ICall function [] | TCon "->" _ <- [typ], function <- Map.keys (problemSchemes problem)]
+                    <> [built | name `Set.notMember` typeIndexVariables (componentResult component), built <- builtWitnesses]
             ]
+    -- The constructors with no argument, and the applications of a function
+    -- or a constructor with one argument to a variable of the scope, each one
+    -- with a type: the witnesses of a parameter that the result type does not
+    -- name. See Note [Witnesses].
+    builtWitnesses =
+        filter
+            (isJust . indexType problem "witness" Map.empty)
+            ( [ICon name [] | (name, Scheme _ [] _) <- Map.toList (problemSchemes problem), name `Set.member` constructors]
+                <> [ if name `Set.member` constructors then ICon name [IVar variable] else ICall name [IVar variable]
+                   | name <- unary
+                   , variable <- Map.keys (problemScope problem)
+                   ]
+            )
+    unary =
+        [name | (name, TCon "->" [_, result]) <- Map.toList (problemScope problem), not (isFunction result)]
+            <> [name | (name, Scheme _ [_] _) <- Map.toList (problemSchemes problem)]
+    isFunction typ = case typ of
+        TCon "->" _ -> True
+        _ -> False
+    constructors = Set.fromList (concat (Map.elems (problemDatatypes problem)))
     unbound component substitution typ =
         Set.filter
             (\name -> name `Map.notMember` substitutionIndices substitution && name `Map.notMember` substitutionTypes substitution)
@@ -1577,8 +1599,18 @@ the side against the other side, as Refl proves it:
 
     plusExists m n = Pair (plus m n) Refl    for Sigma Nat (\k -> plus m n :~: k)
 
-A witness that is another term, as the VNil of Pair VNil (Pair xs Refl) or
-the call of Pair (size xs) (fromListVec xs), is not found.
+A witness of a parameter that the result type does not name can also be a
+constructor with no argument, or a function or a constructor with one
+argument applied to a variable of the scope, when the schemes and the scope
+give the term a type: the VNil of
+
+    splitAtAppendVec Zero xs = Pair VNil (Pair xs Refl)
+
+the size xs of packListVec xs = Pair (size xs) (fromListVec xs), and the
+f x of mapSigma f g (Pair x px) = Pair (f x) (g x px). A larger term is not
+a witness. The result type of fromListVec :: foreach (xs :: [a]) -> Vec a
+(size xs) names xs, so fromListVec [] is not a use for a goal Vec a 'Zero:
+VNil proves it.
 -}
 
 {- Note [Type arguments of a use]
