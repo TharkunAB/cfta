@@ -1661,10 +1661,23 @@ type variable:
     tabulateAll (x : xs) f = _: GHC rejects f (Here Refl), and accepts
     f @x (Here Refl).
 
+A use as the scrutinee of a case, as the induction hypothesis of
+membershipRoundTrip (There r) = _ in PLFH,
+
+    membershipRoundTrip :: forall p (d :: p x). foreach (r :: In x xs) ->
+        anyToWitness (witnessToAny (MkAnyWitness r d)) :~: MkAnyWitness r d
+
+has no expected type, so GHC infers no variable that only the result type
+has: it rejects case membershipRoundTrip r of Refl -> Refl, and accepts
+case membershipRoundTrip @_ @d r of Refl -> Refl. So for a component with
+parameters and an equality as its result, only the types of the parameters
+count. A constructor, as FZ :: Fin ('Succ n), or Refl, is no scrutinee, and
+its expected type gives GHC the variables of its result.
+
 So a type variable needs a type application when its binding is a call and
-the type has the variable only as the head of a call or inside the arguments
-of calls, or when it has another binding and the type has the variable only
-inside the arguments of calls. A use gets type applications in the order of
+the type has the variable only as the head of a call or inside the
+arguments of calls, or when it has another binding and the type has the
+variable only inside the arguments of calls. A use gets type applications in the order of
 componentTypeArguments, up to the last variable that needs one. Such a
 variable gets its binding in full, and another variable gets a wildcard:
 congRename @_ @_ @(extU r1) @(extU r2) (\x -> congExt eq x) b and
@@ -1691,7 +1704,12 @@ typeArgumentsOf :: Component -> [(Name, Occurrence)]
 typeArgumentsOf component =
     [(name, Map.findWithDefault Inside name occurrences) | name <- componentTypeArguments component]
   where
-    occurrences = Map.unionsWith max (map inType (componentResult component : map parameterType (componentParameters component)))
+    occurrences = Map.unionsWith max (map inType (counted <> map parameterType (componentParameters component)))
+    -- The result of a lemma does not count: a use as the scrutinee of a case
+    -- has no expected type. See Note [Type arguments of a use].
+    counted
+        | isJust (equalitySides (componentResult component)) && not (null (componentParameters component)) = []
+        | otherwise = [componentResult component]
     inType typ = case typ of
         TCon _ arguments -> Map.unionsWith max (map inType arguments)
         TVar name -> Map.singleton name Directly
