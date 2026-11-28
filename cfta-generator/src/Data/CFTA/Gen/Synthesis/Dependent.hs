@@ -723,8 +723,7 @@ problemRules problem =
   where
     equations = problemEquations problem
     -- An ordinary argument of a lemma is a child proof when it is an
-    -- equality, a child proof or a variable of the scope when it is of a
-    -- dependent function type, and else a variable of the scope. See Note
+    -- equality, and else a child proof or a variable of the scope. See Note
     -- [Bindings from fixed arguments].
     lemmaRules = lemmaRulesWith Lemma (const True)
     -- A rule of a lemma or of a mutual call, with a condition on the values
@@ -747,8 +746,7 @@ problemRules problem =
         Foreach name _ -> [Dependent name]
         Argument typ
             | isJust (equalitySides (normalType equations typ)) -> [Ordinary]
-            | TCon "foreach" _ <- normalType equations typ -> Ordinary : fixedSlots typ
-            | otherwise -> fixedSlots typ
+            | otherwise -> Ordinary : fixedSlots typ
     fixedSlots typ = [Fixed (IVar name) | (name, scoped) <- Map.toList (problemScope problem), sameHead typ scoped]
     sameHead typ scoped = case (typ, normalType equations scoped) of
         (TCon name _, TCon name' _) -> name == name'
@@ -828,14 +826,19 @@ problemRules problem =
             }
       where
         bound = Map.keysSet (substitutionIndices fixed)
+    -- An equality or a dependent function type, whose argument of the
+    -- induction hypothesis can be a child proof.
+    proofType typ = case normalType equations typ of
+        TCon "foreach" _ -> True
+        normal -> isJust (equalitySides normal)
     slotChoices (parameter, old) = case parameter of
         Foreach name _ -> [Dependent name]
-        Argument _ ->
-            Ordinary
-                : [ Fixed (IVar name)
-                  | name <- Map.keys (problemScope problem)
-                  , IVar name == old || IVar name `strictSubtermOf` old
-                  ]
+        Argument typ ->
+            [Ordinary | proofType typ]
+                <> [ Fixed (IVar name)
+                   | name <- Map.keys (problemScope problem)
+                   , IVar name == old || IVar name `strictSubtermOf` old
+                   ]
     slotValue substitution slot = case slot of
         Dependent name -> Just (Map.findWithDefault (IVar name) name (substitutionIndices substitution))
         Fixed index -> Just index
@@ -857,12 +860,18 @@ y1 :~: y2, has the same problem. Each of its ordinary parameters that is not
 an equality is a fixed variable of the scope with the same type constructor,
 in each combination that matches.
 
-An ordinary parameter of a dependent function type, as the SubEq s1 s2 of
+An ordinary parameter of a lemma that is not an equality is also a child
+proof. A parameter of a dependent function type, as the SubEq s1 s2 of
 congSubst :: SubEq s1 s2 -> foreach (t :: UTerm m) -> substU s1 t :~: substU
-s2 t, is also a child proof, as an equality is. A Lambda proves it, or a
-variable of the scope with its type. Without this, a lemma with such a
-parameter has no rule when no variable of the scope has its type, and
-substSingleAsCons b = congSubst singleAsConsAt b has no candidate.
+s2 t, gets a Lambda or a variable of the scope with its type, and
+substSingleAsCons b = congSubst singleAsConsAt b has a candidate. A
+parameter of a data type, as the HasTerm t of renSubstW :: HasTerm t ->
+renameU r t :~: substU (ren r) t, gets a derivation of a goal of another
+type, as sw x for renameSubst sw (UVar x) = _. A child proof needs a binding
+for each variable of its type, so a parameter whose variables only the
+fixed variable binds, as the c and x of bumpDeterm, is a fixed variable
+only. The induction hypothesis keeps its fixed variables for such a
+parameter, as before.
 -}
 
 {- | The components that a derivation can use: each component of the
@@ -1309,7 +1318,7 @@ goalAutomaton limits problem root = rounds 0 Map.empty [root]
                 <> [ transition (Use (ruleSource rule) (useName rule substitution) (arguments rule substitution) direction) proofs
                    | rule <- rules
                    , (direction, substitution) <- usesAt problem rule (left, right)
-                   , Just proofs <- [traverse (proofState substitution) (ruleProofs rule)]
+                   , let proofs = map (proofState substitution) (ruleProofs rule)
                    ]
                 <> [ transition
                         (Rewrite left path (ruleSource rule) (useName rule substitution) (arguments rule substitution) direction)
@@ -1317,7 +1326,7 @@ goalAutomaton limits problem root = rounds 0 Map.empty [root]
                    | (subterm, path, replace) <- subterms left
                    , rule <- rules
                    , (direction, substitution, other) <- rewritesBy problem rule (indexAt path right) subterm
-                   , Just proofs <- [traverse (proofState substitution) (ruleProofs rule)]
+                   , let proofs = map (proofState substitution) (ruleProofs rule)
                    , let left' = normalForm equations (replace other)
                    , left' /= left
                    , indexSize left' <= bound
@@ -1369,7 +1378,7 @@ goalAutomaton limits problem root = rounds 0 Map.empty [root]
                | (subterm, replace) <- typeSubterms state
                , rule <- rules
                , (direction, substitution, other) <- rewritesBy problem rule Nothing subterm
-               , Just proofs <- [traverse (proofState substitution) (ruleProofs rule)]
+               , let proofs = map (proofState substitution) (ruleProofs rule)
                , let state' = normalType equations (replace other)
                , state' /= state
                , all ((<= bound) . indexSize) (typeIndices state')
@@ -1535,11 +1544,10 @@ goalAutomaton limits problem root = rounds 0 Map.empty [root]
             Ordinary -> Child
         | slot <- ruleShape rule
         ]
-    -- A parameter of a dependent function type, as the hypothesis of the
-    -- induction hypothesis of congRename, is a child too: a Lambda proves it.
-    proofState substitution typ = case normalType equations (substituteType substitution typ) of
-        normal@(TCon "foreach" _) -> Just normal
-        normal -> uncurry equalityType <$> equalitySides normal
+    -- The state of an ordinary parameter of a rule: an equality, a dependent
+    -- function type (a Lambda proves it), or a goal of another type. See
+    -- Note [Bindings from fixed arguments].
+    proofState substitution typ = normalType equations (substituteType substitution typ)
 
 {- Note [Witnesses]
 ~~~~~~~~~~~~~~~~~~~
