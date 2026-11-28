@@ -1085,10 +1085,13 @@ holeProblem context = do
         _ -> []
     -- An equality of two variables from equalities only, as Refl, sym, and
     -- trans: the search has these steps itself. A lemma from evidence, as
-    -- bumpDeterm :: BumpFin c x y1 -> BumpFin c x y2 -> y1 :~: y2, is not one.
+    -- bumpDeterm :: BumpFin c x y1 -> BumpFin c x y2 -> y1 :~: y2, is not
+    -- one, and neither is a lemma with dependent parameters, as canIrr ::
+    -- foreach (c1 c2 :: Can b) -> c1 :~: c2.
     combinator component = case componentResult component of
         Dependent.TCon ":~:" [Dependent.TIndex (IVar _), Dependent.TIndex (IVar _)] ->
-            all isEquality [typ | Argument typ <- componentParameters component]
+            and [isEquality typ | Argument typ <- componentParameters component]
+                && null [name | Foreach name _ <- componentParameters component]
         _ -> False
 
 {- Note [Givens of a hole]
