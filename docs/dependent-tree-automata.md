@@ -728,7 +728,12 @@ dependent-base gains two fits: `mapSigma f g (Pair x px) = _` gets `Pair
 application of a local function to a variable (Note [Witnesses]), and
 `decLE (Succ m) (Succ n) = _` ends within the time limit in this run. A
 saturated tuple constructor is now a tuple, as `(f x, g y)`, so 18 more
-fits are the original proof.
+fits are the original proof. With `3d863d426`, the plugin translates the
+heterogeneous equality (Note [Heterogeneous equality] in
+Data.CFTA.GHC.Dependent), and `appendVecNilR (VCons _x xs) = _` and
+`appendVecAssoc (VCons _x xs) ys zs = _` get `case appendVecNilR xs of
+HRefl -> HRefl` and its analogue: 372 fits, with `decLE (Succ m) (Succ n) =
+_` at the time limit again in that run.
 
 Not yet done:
 
