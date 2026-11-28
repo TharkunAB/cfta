@@ -1019,7 +1019,7 @@ rewritesBy problem rule target term =
     | (direction, side, other) <- [(Forward, ruleLeft rule, ruleRight rule), (Backward, ruleRight rule, ruleLeft rule)]
     , not (bareVariable side) || (bareVariable other && null (ruleProofs rule) && isJust target && target /= Just term)
     , Just matched <- [matchIndex (ruleBinders rule) emptySubstitution side term]
-    , Just completed <- [complete matched other]
+    , completed <- complete matched other
     , let substitution = bindFromTypes problem rule completed
     , all (`Map.member` substitutionIndices substitution) (indexVariables other `Set.intersection` ruleBinders rule)
     , usable problem rule substitution
@@ -1029,13 +1029,88 @@ rewritesBy problem rule target term =
     bareVariable side = case side of
         IVar variable -> variable `Set.member` ruleBinders rule
         _ -> False
-    -- See Note [Rewrites towards the right side].
+    -- See Note [Rewrites towards the right side] and Note [Bindings from
+    -- proofs].
     complete matched other
-        | Set.null (unboundIn matched other) = Just matched
-        | Just right <- target = matchIndex (ruleBinders rule) matched other right
-        | otherwise = Just matched
+        | Set.null (unboundIn matched other) = [matched]
+        | Just found <- target >>= matchIndex (ruleBinders rule) matched other = [found]
+        | otherwise = [matched | isNothing target] <> proofBindings problem rule (unboundIn matched other) matched
     unboundIn substitution other =
         Set.filter (`Map.notMember` substitutionIndices substitution) (indexVariables other `Set.intersection` ruleBinders rule)
+
+{- Note [Bindings from proofs]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+A variable of a rule can be one that only the proof of an ordinary parameter
+fixes. At the goal ULam (substU (extsU ids) b) :~: ULam b of subId (ULam b)
+= _ in PLFH, the rule
+
+    congSubst :: SubEq s1 s2 -> foreach (t :: UTerm m) -> substU s1 t :~: substU s2 t
+
+rewrites substU (extsU ids) b with s1 := extsU ids and t := b, and neither
+the match nor the right side of the goal binds s2. The parameter has the
+type SubEq (extsU ids) s2, that is foreach (x :: Fin m) -> extsU ids x :~:
+s2 x, and the lemma
+
+    extsIds :: SubEq (extsU ids) ids
+
+has the type foreach (x :: Fin ('Succ m)) -> extsU ids x :~: ids x. The
+match of the two types binds s2 := ids. So when a rewrite leaves a variable
+without a binding, the type of each ordinary parameter that has the variable
+matches the type of each component with only dependent parameters, each
+local variable, and each hypothesis, and each match gives the variable a
+binding. Only a parameter of a dependent function type counts, as SubEq s1
+s2: an equality parameter matches the result of every lemma, and the search
+of powTimes m n (Succ k) = _ in PLFH ran out of memory. The types match
+before their normal forms: the normal form of ids x is 'UVar x, which no
+longer names ids. A binding that names a variable of the component does not
+count. The search then proves the parameter as usual, with the binding. This is the first step of the search of Idris 2, where a
+later argument solves an earlier one, with a proof of one use.
+-}
+
+{- | The bindings of variables of a rule that only the proofs of its ordinary
+parameters fix. See Note [Bindings from proofs].
+-}
+proofBindings :: Problem -> Rule -> Set Name -> Substitution -> [Substitution]
+proofBindings problem rule unbound substitution =
+    nubOrd
+        [ substitution{substitutionIndices = substitutionIndices substitution <> fixed}
+        | proof <- ruleProofs rule
+        , let wanted = substituteType substitution proof
+        , TCon "foreach" _ <- [wanted]
+        , not (Set.disjoint unbound (typeIndexVariables wanted))
+        , (own, candidate) <- candidates
+        , Just found <- [matchProof wanted candidate]
+        , let fixed = Map.map constant (Map.restrictKeys (substitutionIndices found) unbound)
+        , not (Map.null fixed)
+        , all (Set.disjoint own . indexVariables) fixed
+        ]
+  where
+    flexible = Set.union unbound (Set.filter (`Map.notMember` substitutionTypes substitution) (ruleTypeVariables rule))
+    candidates =
+        [ ( Set.fromList (componentTypeVariables component <> [name | Foreach name _ <- componentParameters component])
+          , (componentParameters component, componentResult component)
+          )
+        | component <- usableComponents problem
+        , all isForeach (componentParameters component)
+        ]
+            <> [(Set.empty, ([], typ)) | (_, typ) <- Map.toList (problemScope problem) <> problemHypotheses problem]
+    isForeach parameter = case parameter of
+        Foreach _ _ -> True
+        Argument _ -> False
+    -- The binders of the wanted type name the dependent parameters of the
+    -- component.
+    matchProof wanted (parameters, result) = case (wanted, parameters) of
+        (TCon "foreach" [TIndex (IVar binder), _, body], Foreach name _ : rest) ->
+            let renamed = substituteType (Substitution (Map.singleton name (IVar binder)) Map.empty)
+             in matchProof body ([Foreach name' (renamed typ) | Foreach name' typ <- rest], renamed result)
+        (_, []) -> matchType flexible emptySubstitution wanted result
+        _ -> Nothing
+    -- A function of the module as a value is a call with no arguments, as
+    -- the ids of extsU ids.
+    constant value = case value of
+        IVar name
+            | name `Map.member` problemEquations problem || name `Map.member` problemSchemes problem -> ICall name []
+        _ -> value
 
 {- Note [Rewrites towards the right side]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
