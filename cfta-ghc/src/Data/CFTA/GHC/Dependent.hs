@@ -33,7 +33,7 @@ import Control.Exception (SomeException, try)
 import Control.Monad (forM_, guard, unless, when)
 import Control.Monad.IO.Class (liftIO)
 import Data.Bifunctor (first)
-import Data.Char (isDigit)
+import Data.Char (isAlphaNum, isDigit)
 import Data.Containers.ListUtils (nubOrd)
 import Data.Data (Data, Typeable, cast, gmapQ)
 import Data.Function (on)
@@ -433,11 +433,19 @@ proofs options candidates hole = case th_hole hole of
                     case Dependent.candidates limits problem' of
                         [] -> Dependent.splits limits problem'
                         direct -> direct
-        direct <- maybe (pure []) (fitsOf id) problem
+        direct <- maybe (pure []) (fitsOf (heterogeneous goal)) problem
         if null direct
-            then maybe (pure []) (fitsOf (lambda lambdaNames)) lambdaProblem
+            then maybe (pure []) (fitsOf (lambda lambdaNames . heterogeneous body)) lambdaProblem
             else pure direct
   where
+    -- See Note [Heterogeneous equality].
+    heterogeneous typ text' = case typ of
+        TyConApp constructor _
+            | nameOf constructor == ":~~:" ->
+                Text.concat
+                    [if word == "Refl" then "HRefl" else word | word <- Text.groupBy (\x y -> identifier x == identifier y) text']
+        _ -> text'
+    identifier character = isAlphaNum character || character `elem` ("_'" :: String)
     logged function identifiers goal text' = do
         reason <- rejection hole function identifiers goal text'
         case reason of
@@ -1324,6 +1332,9 @@ typeOf named typ = case typ of
         | isType variable -> Just (Dependent.TVar (named variable))
         | otherwise -> Dependent.TIndex <$> indexOf named typ
     TyConApp constructor arguments
+        -- See Note [Heterogeneous equality].
+        | nameOf constructor == ":~~:" ->
+            Dependent.TCon ":~:" <$> traverse argument (filterOutInvisibleTypes constructor arguments)
         | isAlgTyCon constructor && null (isPromotedDataCon_maybe constructor) ->
             Dependent.TCon (nameOf constructor) <$> traverse argument (filterOutInvisibleTypes constructor arguments)
     FunTy{ft_af = flag, ft_arg = argument', ft_res = result}
@@ -1385,6 +1396,21 @@ mapAll :: (forall x. p x -> q x) -> All p xs -> All q xs, is the same: a type
 constructor "forall" with the binder and the body, and the binder has the
 name %k. So the recursive call of mapAll f (AllCons px pxs) = _ passes f on,
 and the search applies f to px.
+-}
+
+{- Note [Heterogeneous equality]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+dependent-base states a law of vectors whose sides have different lengths
+with the heterogeneous equality, as
+
+    appendVecNilR :: foreach (xs :: Vec a n) -> appendVec xs VNil :~~: xs
+    appendVecNilR (VCons _x xs) = case appendVecNilR @a xs of HRefl -> HRefl
+
+The plugin translates a :~~: b as the equality a :~: b, so the search uses
+the induction hypothesis and the lemmas of this type. When the goal is a
+heterogeneous equality, the plugin writes each Refl of a candidate as HRefl.
+A candidate that matches on a lemma of the other equality is wrong, and GHC
+rejects it.
 -}
 
 -- | A GHC type as an index term. See Note [A hole as a problem].
