@@ -682,8 +682,8 @@ dependent-base (`c4bdeec`), the plugin at `b8e837a83` gets these numbers:
 | dependent-base `c4bdeec`, Wave 18 | 385 | 369 | 298 | 0 |
 | PLFH `33791c5`, `4f37fd3c37` | 301 | 273 | 189 | 0 |
 | dependent-base `c6cc557`, `4f37fd3c37` | 385 | 369 | 298 | 0 |
-| PLFH `33791c5`, `b1b9a0d10b` | 301 | 279 | 190 | 0 |
-| dependent-base `c6cc557`, `b1b9a0d10b` | 385 | 376 | 320 | 0 |
+| PLFH `33791c5`, `b1b9a0d10b` | 301 | 281 | 190 | 0 |
+| dependent-base `c6cc557`, `b1b9a0d10b` | 385 | 376 | 322 | 0 |
 
 GHC reports no hole for 29 holes of PLFH: `Substitution.hs` and
 `Denotational.hs` of `c391b01` do not compile on `66f71ab0eb`, also without
@@ -722,7 +722,7 @@ stored fits with the fixed filter. The rows before it come from the old
 filter, and the Wave 18 row counts `decLE (Succ m) (Succ n) = _` in its
 place.
 
-On `b1b9a0d10b`, the plugin at `d0c6489f0` gets these changes:
+On `b1b9a0d10b`, the plugin at `a77a0d6de` gets these changes:
 
 * A saturated tuple constructor is a tuple, as `(f x, g y)`, so 18 more
   fits of dependent-base are the original proof.
@@ -744,6 +744,10 @@ On `b1b9a0d10b`, the plugin at `d0c6489f0` gets these changes:
 * A type variable that only the result of a lemma has gets a type
   application (Note [Type arguments of a use]): `membershipRoundTrip (There
   r) = _` gets `case membershipRoundTrip @_ @d r of Refl -> Refl`.
+* An as-pattern of a clause stands for its alias: the step cases of
+  `foldrMonoidSeed` and `foldrMonoidAppend` get the induction hypothesis,
+  as `case foldrMonoidSeed f z m xs w of Refl -> case assoc x (foldr f z xs)
+  w of Refl -> Refl`.
 
 `decLE (Succ m) (Succ n) = _` ends within the time limit in this run.
 
