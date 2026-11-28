@@ -2155,12 +2155,26 @@ splitsWithin limits depth problem
                , problemScope refined /= problemScope problem
                ]
     -- A hypothesis of an equality whose sides unify has the one branch Refl
-    -- too, without the hypothesis.
+    -- too, without the hypothesis. In the branch, the hypothesis is Refl, as
+    -- the equality of membershipRoundTrip (Here equality) = _, whose goal
+    -- reduces only when an equation matches Here Refl.
     hypothesisSplits =
-        [ (name, [(ICon "Refl" [], refined{problemHypotheses = filter ((/= name) . fst) (problemHypotheses refined)})])
+        [ ( name
+          ,
+              [
+                  ( ICon "Refl" []
+                  , refined
+                        { problemHypotheses = filter ((/= name) . fst) (problemHypotheses refined)
+                        , problemScope = Map.map isRefl (problemScope refined)
+                        , problemGoal = isRefl (problemGoal refined)
+                        }
+                  )
+              ]
+          )
         | (name, typ) <- problemHypotheses problem
         , Just (left, right) <- [equalitySides typ]
         , Just refined <- [matchOnRefl problem left right (problemGoal problem)]
+        , let isRefl = normalType (problemEquations problem) . substituteType (Substitution (Map.singleton name (ICon "Refl" [])) Map.empty)
         ]
     result = until (`Map.notMember` problemScope problem) (<> "'") "r"
     alternatives (value, problem') =
