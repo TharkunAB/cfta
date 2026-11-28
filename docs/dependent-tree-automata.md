@@ -688,6 +688,8 @@ dependent-base (`c4bdeec`), the plugin at `b8e837a83` gets these numbers:
 | dependent-base `c6cc557`, `1c3e15b3ed` | 385 | 376 | 322 | 0 |
 | PLFH `0352c8e`, `6e289fe712` | 301 | 282 | 190 | 0 |
 | dependent-base `c6cc557`, `6e289fe712` | 385 | 376 | 322 | 0 |
+| PLFH `3a0f1ed`, `27c5c24a1c` | 301 | 286 | 192 | 0 |
+| dependent-base `c6cc557`, `27c5c24a1c` | 385 | 376 | 322 | 0 |
 
 GHC reports no hole for 29 holes of PLFH: `Substitution.hs` and
 `Denotational.hs` of `c391b01` do not compile on `66f71ab0eb`, also without
@@ -768,10 +770,20 @@ hid a hypothesis of the same name.
 On `6e289fe712`, with PLFH `0352c8e`, the plugin at `4e6f4def3` gets the
 same fits as on `1c3e15b3ed`, hole by hole.
 
+On `27c5c24a1c`, which has the fix of entry 17, the four holes of PLFH
+`3a0f1ed` whose lemma was not in scope get their fits again, two of them
+the book's proof: `synthUnique (SVar p1) (SVar p2) = _` gets
+`lookupAtUnique p1 p2`, and `normalPar (NNeu nm) p = _` gets `neutralPar
+nm p`. The definitions after a hole are now components too, so `snocVec
+VNil y = _` of dependent-base gets `replicateVec (Succ Zero) y` before
+`VCons y VNil`, its original proof: the index arguments of a use add
+nothing to its cost.
+
 The 19 misses of PLFH on `1c3e15b3ed`:
 
 * Four holes whose lemma is not in scope at the hole (entry 17):
   `synthUnique`, `normalPar`, `normalNoBetaSteps`, and `selfAppEval`.
+  `27c5c24a1c` fixes them.
 * Ten proofs of Substitution, as `subId (ULam b) = _`. `substitution n l
   t = _` reaches the time limit.
 * `anyRoundTrip r = _` (a match on the result of a lemma), `samePlus` (a
