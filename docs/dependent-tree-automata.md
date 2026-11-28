@@ -680,6 +680,8 @@ dependent-base (`c4bdeec`), the plugin at `b8e837a83` gets these numbers:
 | dependent-base `c4bdeec` | 385 | 368 | 298 | 0 |
 | PLFH `c391b01`, Wave 18 | 301 | 268 | 183 | 0 |
 | dependent-base `c4bdeec`, Wave 18 | 385 | 369 | 298 | 0 |
+| PLFH `33791c5`, `4f37fd3c37` | 301 | 273 | 189 | 0 |
+| dependent-base `c6cc557`, `4f37fd3c37` | 385 | 369 | 298 | 0 |
 
 GHC reports no hole for 29 holes of PLFH: `Substitution.hs` and
 `Denotational.hs` of `c391b01` do not compile on `66f71ab0eb`, also without
@@ -700,6 +702,18 @@ get 28 fits; no hole loses its fit. dependent-base gains
 `splitAllAppend (_ : xs) (AllCons px rest) = _`. Its row counts
 `decLE (Succ m) (Succ n) = _`, which takes 94 s of CPU time alone and
 reached the limit in the run of all holes under a load average of 10.
+
+On `4f37fd3c37`, which has the fixes of entries 14, 15, and 16 of
+`pita-notes.md`, the plugin at `624d18185` and after gets 273 fits of PLFH
+`33791c5`. The four `(UVar _)` clauses of Substitution get `Refl` (entry
+14), and `toFromCan (X1 b) (CanOne o) = _` and the three clauses of
+`toFromOne` get the book's proofs (entry 15). Four holes lose their fits:
+`synthUnique (SVar p1) (SVar p2) = _`, `normalPar (NNeu nm) p = _`,
+`selfAppEval (SelfAppVar lk1 sa) (EVar lk2 ev) = _`, and
+`normalNoBetaSteps nm (BCons s _) = _`. Their fits call another definition
+of the module, as `lookupAtUnique p1 p2`, and that definition is no longer a
+component. The dependent-base row counts `decLE (Succ m) (Succ n) = _`
+again, which reached the time limit.
 
 Not yet done:
 

@@ -25,10 +25,12 @@ versions of a package that head.hackage also has (for example
 
 ## Status on 2026-11-27
 
-With four local patches, on compiler `d97fedfd48` (Wave 18, promoted on
-2026-11-27), every package builds (`cabal build all`), and the tests of
-`cfta-ghc` pass. So they did on `66f71ab0eb` (Wave 17, after a first build
-`e066eaa57e` of the same changes). A promotion can change only the compiler
+With four local patches, on compiler `4f37fd3c37` (promoted on 2026-11-28),
+every package builds (`cabal build all`), and the tests of `cfta-ghc` pass.
+So they did on `d97fedfd48` (Wave 18) and `66f71ab0eb` (Wave 17, after a
+first build `e066eaa57e` of the same changes). On `f2f67bfff6`, between
+them, GHC panicked at a hole in a definition that another definition calls
+(entry 16 of `pita-notes.md`). A promotion can change only the compiler
 library (`libHSghc-*.so` under `_build/stage1/lib`): the `ghc` executable
 links it dynamically, so its bytes stay the same. Wave 17 names the extension `DependentTypes` (it was
 `ExperimentalDependentTypes`), and the extension has no list puns: in a type,
