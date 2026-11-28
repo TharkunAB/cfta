@@ -976,6 +976,16 @@ holeProblem context = do
                            , argument <- functionArguments typ
                            , name <- typeNames argument
                            ]
+                        -- The result of an ordinary parameter of the
+                        -- induction hypothesis that has a dependent function
+                        -- type and needs a proof, as the HasTerm of
+                        -- renameSubst :: (foreach x -> HasTerm (s x)) -> ...,
+                        -- which extsW proves.
+                        <> [ name
+                           | Just (Induction component _ _) <- [definition]
+                           , Argument (Dependent.TCon "foreach" [_, _, body]) <- componentParameters component
+                           , Dependent.TCon name _ <- [functionResult body]
+                           ]
                     )
                 )
         fixpoint names =
@@ -1081,6 +1091,10 @@ holeProblem context = do
             | isSpecifiedForAllTyFlag flag -> nameOf variable : specifiedVariables body
             | otherwise -> specifiedVariables body
         _ -> []
+    functionResult typ = case typ of
+        Dependent.TCon "->" [_, result] -> functionResult result
+        Dependent.TCon "foreach" [_, _, result] -> functionResult result
+        _ -> typ
     functionArguments typ = case typ of
         Dependent.TCon "->" [argument, result] -> argument : functionArguments result
         Dependent.TCon "forall" [_, body] -> functionArguments body
