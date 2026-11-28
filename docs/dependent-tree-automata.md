@@ -682,8 +682,8 @@ dependent-base (`c4bdeec`), the plugin at `b8e837a83` gets these numbers:
 | dependent-base `c4bdeec`, Wave 18 | 385 | 369 | 298 | 0 |
 | PLFH `33791c5`, `4f37fd3c37` | 301 | 273 | 189 | 0 |
 | dependent-base `c6cc557`, `4f37fd3c37` | 385 | 369 | 298 | 0 |
-| PLFH `33791c5`, `b1b9a0d10b` | 301 | 273 | 189 | 0 |
-| dependent-base `c6cc557`, `b1b9a0d10b` | 385 | 371 | 317 | 0 |
+| PLFH `33791c5`, `b1b9a0d10b` | 301 | 274 | 189 | 0 |
+| dependent-base `c6cc557`, `b1b9a0d10b` | 385 | 376 | 320 | 0 |
 
 GHC reports no hole for 29 holes of PLFH: `Substitution.hs` and
 `Denotational.hs` of `c391b01` do not compile on `66f71ab0eb`, also without
@@ -722,18 +722,23 @@ stored fits with the fixed filter. The rows before it come from the old
 filter, and the Wave 18 row counts `decLE (Succ m) (Succ n) = _` in its
 place.
 
-On `b1b9a0d10b`, the plugin at `ac8dbbcd1` gets the same fits of PLFH.
-dependent-base gains two fits: `mapSigma f g (Pair x px) = _` gets `Pair
-(f x) (g x px)`, the original proof, because a witness can be the
-application of a local function to a variable (Note [Witnesses]), and
-`decLE (Succ m) (Succ n) = _` ends within the time limit in this run. A
-saturated tuple constructor is now a tuple, as `(f x, g y)`, so 18 more
-fits are the original proof. With `3d863d426`, the plugin translates the
-heterogeneous equality (Note [Heterogeneous equality] in
-Data.CFTA.GHC.Dependent), and `appendVecNilR (VCons _x xs) = _` and
-`appendVecAssoc (VCons _x xs) ys zs = _` get `case appendVecNilR xs of
-HRefl -> HRefl` and its analogue: 372 fits, with `decLE (Succ m) (Succ n) =
-_` at the time limit again in that run.
+On `b1b9a0d10b`, the plugin at `01d34b4cd` gets these changes:
+
+* A saturated tuple constructor is a tuple, as `(f x, g y)`, so 18 more
+  fits of dependent-base are the original proof.
+* A witness can be the application of a local function to a variable (Note
+  [Witnesses]): `mapSigma f g (Pair x px) = _` gets `Pair (f x) (g x px)`.
+* The plugin translates the heterogeneous equality (Note [Heterogeneous
+  equality] in Data.CFTA.GHC.Dependent): `appendVecNilR (VCons _x xs) = _`
+  and `appendVecAssoc (VCons _x xs) ys zs = _` get `case appendVecNilR xs
+  of HRefl -> HRefl` and its analogue.
+* A numeric goal with no other fit gets the literal 0: `natToInt Zero = _`,
+  `natToInteger Zero = _`, and `finToInt FZ = _`.
+* A match on a hypothesis writes Refl for it in the branch:
+  `membershipRoundTrip (Here equality) = _` of PLFH gets `case equality of {
+  Refl -> Refl }`.
+
+`decLE (Succ m) (Succ n) = _` ends within the time limit in this run.
 
 Not yet done:
 
