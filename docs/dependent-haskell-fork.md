@@ -25,11 +25,11 @@ versions of a package that head.hackage also has (for example
 
 ## Status on 2026-11-28
 
-With four local patches, on compiler `1c3e15b3ed` (promoted on 2026-11-28),
+With four local patches, on compiler `6e289fe712` (promoted on 2026-11-28),
 every package builds (`cabal build all`), and the tests of `cfta-ghc` pass.
-So they did on `b1b9a0d10b`, `4f37fd3c37`, `d97fedfd48` (Wave 18), and
-`66f71ab0eb` (Wave 17, after a first build `e066eaa57e` of the same
-changes). On
+So they did on `1c3e15b3ed`, `b1b9a0d10b`, `4f37fd3c37`, `d97fedfd48` (Wave
+18), and `66f71ab0eb` (Wave 17, after a first build `e066eaa57e` of the
+same changes). On
 `f2f67bfff6`, between Wave 18 and `4f37fd3c37`, GHC panicked at a hole in a
 definition that another definition calls (entry 16 of `pita-notes.md`). A promotion can change only the compiler
 library (`libHSghc-*.so` under `_build/stage1/lib`): the `ghc` executable

@@ -686,6 +686,8 @@ dependent-base (`c4bdeec`), the plugin at `b8e837a83` gets these numbers:
 | PLFH `33791c5`, `1c3e15b3ed` | 301 | 282 | 190 | 0 |
 | dependent-base `c6cc557`, `b1b9a0d10b` | 385 | 369 | 316 | 0 |
 | dependent-base `c6cc557`, `1c3e15b3ed` | 385 | 376 | 322 | 0 |
+| PLFH `0352c8e`, `6e289fe712` | 301 | 282 | 190 | 0 |
+| dependent-base `c6cc557`, `6e289fe712` | 385 | 376 | 322 | 0 |
 
 GHC reports no hole for 29 holes of PLFH: `Substitution.hs` and
 `Denotational.hs` of `c391b01` do not compile on `66f71ab0eb`, also without
@@ -762,6 +764,9 @@ as components, which the plugin dropped as combinators. The step cases of
 `foldrMonoidSeed` and `foldrMonoidAppend` had an as-pattern, which did not
 translate. `decEqTy (TArr a1 a2) (TArr b1 b2) = _` was not too deep: a field
 hid a hypothesis of the same name.
+
+On `6e289fe712`, with PLFH `0352c8e`, the plugin at `4e6f4def3` gets the
+same fits as on `1c3e15b3ed`, hole by hole.
 
 The 19 misses of PLFH on `1c3e15b3ed`:
 
