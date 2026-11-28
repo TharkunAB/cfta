@@ -98,7 +98,7 @@ import GHC.Hs (
     GhcRn,
     HsBindLR (FunBind, fun_id, fun_matches),
     HsConDetails (InfixCon, PrefixCon),
-    HsExpr (HsApp, HsAppType, HsCase, HsPar, HsVar),
+    HsExpr (HsApp, HsAppType, HsCase, HsHole, HsPar, HsVar),
     HsGroup (hs_valds),
     HsMatchContext (CaseAlt, FunRhs, mc_fun),
     HsValBinds,
@@ -659,22 +659,30 @@ rejection hole function locals goal source = do
         Right expression -> do
             (remaining, messages) <- tryTc . inHole $ do
                 (renamed, _) <- rnLExpr expression
-                level <- case th_implics hole of
-                    innermost : _ -> pure (ic_tclvl innermost)
-                    [] -> getTcLevel
-                (_, wanteds) <- setTcLevel level . captureConstraints $ tcCheckMonoExpr renamed goal
-                relevants <- traverse cloneWantedCtEv (bagToList (th_relevant_cts hole))
-                binds <- newTcEvBinds
-                let wrap constraints implication =
-                        mkImplicWC (unitBag implication{ic_wanted = constraints, ic_binds = binds, ic_status = IC_Unsolved})
-                    wrapped = foldl wrap (addSimples wanteds (mapBag mkNonCanonical (listToBag relevants))) (th_implics hole)
-                fst <$> runTcS (simplifyTopWanteds wrapped)
+                -- A candidate with a hole is no proof: a wildcard of a
+                -- pattern (_) has no name, and a name that is not in scope is
+                -- a hole too. GHC fills the evidence of a hole only when it
+                -- reports the hole, so the check does not typecheck one.
+                if not (null [() | HsHole _ <- universe renamed :: [HsExpr GhcRn]])
+                    then pure (Left "a hole or a name that is not in scope")
+                    else do
+                        level <- case th_implics hole of
+                            innermost : _ -> pure (ic_tclvl innermost)
+                            [] -> getTcLevel
+                        (_, wanteds) <- setTcLevel level . captureConstraints $ tcCheckMonoExpr renamed goal
+                        relevants <- traverse cloneWantedCtEv (bagToList (th_relevant_cts hole))
+                        binds <- newTcEvBinds
+                        let wrap constraints implication =
+                                mkImplicWC (unitBag implication{ic_wanted = constraints, ic_binds = binds, ic_status = IC_Unsolved})
+                            wrapped = foldl wrap (addSimples wanteds (mapBag mkNonCanonical (listToBag relevants))) (th_implics hole)
+                        Right . fst <$> runTcS (simplifyTopWanteds wrapped)
             pure $ case remaining of
                 _
                     | errorsFound messages ->
                         Just (concatMap (showPprUnsafe . message) (bagToList (getErrorMessages messages)))
-                Just wanteds | isSolvedWC wanteds -> Nothing
-                Just wanteds -> Just ("unsolved: " <> showPprUnsafe wanteds)
+                Just (Left reason) -> Just reason
+                Just (Right wanteds) | isSolvedWC wanteds -> Nothing
+                Just (Right wanteds) -> Just ("unsolved: " <> showPprUnsafe wanteds)
                 Nothing -> Just ("the check failed: " <> concatMap (showPprUnsafe . message) (bagToList (getMessages messages)))
 
 -- | The text of an error of the typechecker.
