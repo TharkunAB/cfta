@@ -1627,9 +1627,9 @@ a goal Vec a 'Zero: VNil proves it.
 The VNil of splitAtAppendVec Zero xs = Pair VNil (Pair xs Refl) and the
 size xs of packListVec xs = Pair (size xs) (fromListVec xs) are witnesses
 too, but the search does not find these proofs. Each goal is a some type,
-whose lambda the host gives as a family with an equation. The equation
-gives an index term, as Vec a n for SomeVec, and an index term does not
-match the type of the second argument of Pair, as Vec a (size xs).
+whose lambda is a family with an equation that gives a type, as Vec a n for
+SomeVec. The host translates no such equation (an index term has no type
+constructor), so the type of the second argument of Pair does not reduce.
 -}
 
 {- Note [Type arguments of a use]

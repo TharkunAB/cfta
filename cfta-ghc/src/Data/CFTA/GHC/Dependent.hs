@@ -457,7 +457,9 @@ proofs options candidates hole = case th_hole hole of
     logged function identifiers goal text' = do
         reason <- rejection hole function identifiers goal text'
         case reason of
-            Just why | optionDebug options -> liftIO (hPutStrLn stderr ("PiTA: GHC rejects " <> Text.unpack text' <> ": " <> why))
+            Just why
+                | optionDebug options ->
+                    liftIO (hPutStrLn stderr ("PiTA: GHC rejects " <> Text.unpack text' <> ": " <> unwords (words why)))
             _ -> pure ()
         pure (null reason)
     zonked identifier = (,) (nameOf identifier) <$> liftZonkM (zonkTcType (idType identifier))
