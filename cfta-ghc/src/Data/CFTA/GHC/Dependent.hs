@@ -434,10 +434,18 @@ proofs options candidates hole = case th_hole hole of
                         [] -> Dependent.splits limits problem'
                         direct -> direct
         direct <- maybe (pure []) (fitsOf (heterogeneous goal)) problem
-        if null direct
-            then maybe (pure []) (fitsOf (lambda lambdaNames . heterogeneous body)) lambdaProblem
-            else pure direct
+        lambdas <-
+            if null direct
+                then maybe (pure []) (fitsOf (lambda lambdaNames . heterogeneous body)) lambdaProblem
+                else pure direct
+        -- The search has no rule for a literal, as the 0 of natToInt Zero = 0.
+        if null lambdas
+            then firstAccepted (optionFits options) (logged function terms goal) (literals goal)
+            else pure lambdas
   where
+    literals typ = case typ of
+        TyConApp constructor [] | nameOf constructor `elem` ["Int", "Integer", "Natural", "Word"] -> ["0"]
+        _ -> []
     -- See Note [Heterogeneous equality].
     heterogeneous typ text' = case typ of
         TyConApp constructor _
