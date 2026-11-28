@@ -682,8 +682,10 @@ dependent-base (`c4bdeec`), the plugin at `b8e837a83` gets these numbers:
 | dependent-base `c4bdeec`, Wave 18 | 385 | 369 | 298 | 0 |
 | PLFH `33791c5`, `4f37fd3c37` | 301 | 273 | 189 | 0 |
 | dependent-base `c6cc557`, `4f37fd3c37` | 385 | 369 | 298 | 0 |
-| PLFH `33791c5`, `b1b9a0d10b` | 301 | 282 | 190 | 0 |
-| dependent-base `c6cc557`, `b1b9a0d10b` | 385 | 376 | 322 | 0 |
+| PLFH `33791c5`, `b1b9a0d10b` | 301 | 273 | 189 | 0 |
+| PLFH `33791c5`, `1c3e15b3ed` | 301 | 282 | 190 | 0 |
+| dependent-base `c6cc557`, `b1b9a0d10b` | 385 | 369 | 316 | 0 |
+| dependent-base `c6cc557`, `1c3e15b3ed` | 385 | 376 | 322 | 0 |
 
 GHC reports no hole for 29 holes of PLFH: `Substitution.hs` and
 `Denotational.hs` of `c391b01` do not compile on `66f71ab0eb`, also without
@@ -722,7 +724,9 @@ stored fits with the fixed filter. The rows before it come from the old
 filter, and the Wave 18 row counts `decLE (Succ m) (Succ n) = _` in its
 place.
 
-On `b1b9a0d10b`, the plugin at `ad78db845` gets these changes:
+On `b1b9a0d10b`, the plugin at `e2ed949fe` gets the numbers of its rows. The
+compiler of the next rows was built at 12:10 from the source at `1c3e15b3ed`;
+with it, the plugin at `ad78db845` gets these changes:
 
 * A saturated tuple constructor is a tuple, as `(f x, g y)`, so 18 more
   fits of dependent-base are the original proof.
@@ -759,7 +763,7 @@ as components, which the plugin dropped as combinators. The step cases of
 translate. `decEqTy (TArr a1 a2) (TArr b1 b2) = _` was not too deep: a field
 hid a hypothesis of the same name.
 
-The 19 misses of PLFH on `b1b9a0d10b`:
+The 19 misses of PLFH on `1c3e15b3ed`:
 
 * Four holes whose lemma is not in scope at the hole (entry 17):
   `synthUnique`, `normalPar`, `normalNoBetaSteps`, and `selfAppEval`.
@@ -770,7 +774,7 @@ The 19 misses of PLFH on `b1b9a0d10b`:
   `uniqueNormalForm` (matches on the result of a lemma with an existential
   field), and `swapTyping` (a `where` definition).
 
-The 9 misses of dependent-base on `b1b9a0d10b`:
+The 9 misses of dependent-base on `1c3e15b3ed`:
 
 * Three goals of a `some` type: `packListVec` and both clauses of
   `splitAtAppendVec`. The lambda of the `some` type is a family whose
