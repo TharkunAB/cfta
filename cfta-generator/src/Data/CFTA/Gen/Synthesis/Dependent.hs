@@ -67,7 +67,7 @@ module Data.CFTA.Gen.Synthesis.Dependent (
 import Control.Monad (foldM, join, zipWithM)
 import Data.Char (isAlphaNum)
 import Data.Containers.ListUtils (nubOrd)
-import Data.List (partition, sortOn)
+import Data.List (partition, sortOn, unsnoc)
 import Data.Map.Strict (Map)
 import qualified Data.Map.Strict as Map
 import Data.Maybe (fromMaybe, isJust, isNothing, listToMaybe, mapMaybe)
@@ -1864,15 +1864,42 @@ renderDerivation derivation = case derivation of
     uses' = nubOrd . map (\(name, arguments, children) -> application name arguments children) . derivationUses
     -- The arguments in the order of the parameters: an index term, or the
     -- next child.
-    application name arguments children = Text.unwords (name : fill arguments children)
+    application name arguments children = applyName name (fill arguments children)
     fill arguments children = case (arguments, children) of
-        (Given index : rest, _) -> renderIndexAt 11 index : fill rest children
-        (Child : rest, child : children') -> atomic (renderDerivation child) : fill rest children'
+        (Given index : rest, _) -> (renderIndex index, renderIndexAt 11 index) : fill rest children
+        (Child : rest, child : children') -> whole (renderDerivation child) : fill rest children'
         (Child : rest, []) -> fill rest []
-        ([], _) -> map (atomic . renderDerivation) children
+        ([], _) -> map (whole . renderDerivation) children
+    whole text = (text, atomic text)
     atomic text
-        | Text.any (== ' ') text = "(" <> text <> ")"
+        | Text.any (== ' ') text && not (enclosed text) = "(" <> text <> ")"
         | otherwise = text
+
+{- | Whether a text is one group in parentheses, as (x, y): its first
+parenthesis closes at its end.
+-}
+enclosed :: Text -> Bool
+enclosed text = case unsnoc (scanl1 (+) (map depth (Text.unpack text))) of
+    Just (inner, 0) -> "(" `Text.isPrefixOf` text && all (> 0) inner
+    _ -> False
+  where
+    depth character
+        | character == '(' = 1
+        | character == ')' = -1
+        | otherwise = 0 :: Int
+
+{- | An application of a name to its arguments, each one as a whole expression
+and as an argument. A saturated application of a tuple constructor is a
+tuple, as (x, y) for (,) x y.
+-}
+applyName :: Name -> [(Text, Text)] -> Text
+applyName name arguments = case Text.stripSuffix ")" =<< Text.stripPrefix "(" name of
+    Just commas
+        | not (Text.null commas)
+        , Text.all (== ',') commas
+        , length arguments == Text.length commas + 1 ->
+            "(" <> Text.intercalate ", " (map fst arguments) <> ")"
+    _ -> Text.unwords (name : map snd arguments)
 
 {- Note [Writing a proof as a term]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -1929,14 +1956,15 @@ renderTermWith visible (Node step children) = case step of
     _ -> renderDerivation (Node step children)
   where
     term = renderTermWith visible
-    application name arguments = Text.unwords (name : fill arguments children)
+    application name arguments = applyName name (fill arguments children)
     fill arguments rest = case (arguments, rest) of
-        (Given index : more, _) -> renderIndexAt 11 index : fill more rest
-        (Child : more, child : rest') -> parenthesized (term child) : fill more rest'
+        (Given index : more, _) -> (renderIndex index, renderIndexAt 11 index) : fill more rest
+        (Child : more, child : rest') -> whole (term child) : fill more rest'
         (Child : more, []) -> fill more []
-        ([], _) -> map (parenthesized . term) rest
+        ([], _) -> map (whole . term) rest
+    whole text = (text, parenthesized text)
     parenthesized text
-        | Text.any (== ' ') text = "(" <> text <> ")"
+        | Text.any (== ' ') text && not (enclosed text) = "(" <> text <> ")"
         | otherwise = text
     -- The head and the arguments before the last, when the position is the
     -- last: a term, or a type application.
