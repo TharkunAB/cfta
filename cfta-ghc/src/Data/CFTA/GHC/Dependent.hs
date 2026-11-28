@@ -1539,6 +1539,10 @@ patternIndex pattern = case unLoc pattern of
     WildPat _ -> Just (IVar "_")
     ParPat _ inner -> patternIndex inner
     BangPat _ inner -> patternIndex inner
+    -- The alias names the argument, as the m of foldrMonoidSeed f z
+    -- m@(MkMonoidLaws assoc _ _) (x : xs) w = _: the induction hypothesis
+    -- passes m on.
+    AsPat _ alias _ -> Just (IVar (nameOf (unLoc alias)))
     ConPat{pat_con = constructor, pat_args = arguments} ->
         ICon (nameOf (unLoc constructor)) <$> case arguments of
             PrefixCon _ fields -> traverse patternIndex fields
@@ -1595,6 +1599,7 @@ patternVariables pattern = case unLoc pattern of
     VarPat _ variable -> [unLoc variable]
     ParPat _ inner -> patternVariables inner
     BangPat _ inner -> patternVariables inner
+    AsPat _ alias inner -> unLoc alias : patternVariables inner
     ConPat{pat_args = arguments} -> case arguments of
         PrefixCon _ fields -> concatMap patternVariables fields
         InfixCon _ left right -> patternVariables left <> patternVariables right
