@@ -682,6 +682,8 @@ dependent-base (`c4bdeec`), the plugin at `b8e837a83` gets these numbers:
 | dependent-base `c4bdeec`, Wave 18 | 385 | 369 | 298 | 0 |
 | PLFH `33791c5`, `4f37fd3c37` | 301 | 273 | 189 | 0 |
 | dependent-base `c6cc557`, `4f37fd3c37` | 385 | 369 | 298 | 0 |
+| PLFH `33791c5`, `b1b9a0d10b` | 301 | 273 | 189 | 0 |
+| dependent-base `c6cc557`, `b1b9a0d10b` | 385 | 371 | 317 | 0 |
 
 GHC reports no hole for 29 holes of PLFH: `Substitution.hs` and
 `Denotational.hs` of `c391b01` do not compile on `66f71ab0eb`, also without
@@ -711,9 +713,19 @@ On `4f37fd3c37`, which has the fixes of entries 14, 15, and 16 of
 `synthUnique (SVar p1) (SVar p2) = _`, `normalPar (NNeu nm) p = _`,
 `selfAppEval (SelfAppVar lk1 sa) (EVar lk2 ev) = _`, and
 `normalNoBetaSteps nm (BCons s _) = _`. Their fits call another definition
-of the module, as `lookupAtUnique p1 p2`, and that definition is no longer a
-component. The dependent-base row counts `decLE (Succ m) (Succ n) = _`
-again, which reached the time limit.
+of the module, as `lookupAtUnique p1 p2`. At the hole, that definition is
+not in scope, because another definition uses the definition of the hole
+(entry 17). The dependent-base row counts the fit of `splitAllAppend []
+pys = _`, `(,) AllNil pys`, which the evaluator dropped before `177550d01`
+because the fit starts with a parenthesis.
+
+On `b1b9a0d10b`, the plugin at `ac8dbbcd1` gets the same fits of PLFH.
+dependent-base gains two fits: `mapSigma f g (Pair x px) = _` gets `Pair
+(f x) (g x px)`, the original proof, because a witness can be the
+application of a local function to a variable (Note [Witnesses]), and
+`decLE (Succ m) (Succ n) = _` ends within the time limit in this run. A
+saturated tuple constructor is now a tuple, as `(f x, g y)`, so 18 more
+fits are the original proof.
 
 Not yet done:
 
