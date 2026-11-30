@@ -1357,8 +1357,60 @@ componentWith named name typ = do
         ForAllTy{} -> Nothing
         _ -> Just ([], t)
 
+{- Note [The search on GHC's types]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+The plugin translates each type once (typeOf, indexOf), and the search keeps
+Index terms and its own normalForm. A spike on 27c5c24a1c (cfta b08bf3f50)
+measured a search on GHC's Type, at -O0, on nine holes of PLFH and
+dependent-base.
+
+Correctness. GHC's types can hold the search:
+  * normaliseType and normalForm agree on 1370 states, 1072 parameter types
+    under foreach binders, and 708 instances of lemma sides (450 reduce).
+    These are states of a model search. normaliseType also reduces the
+    $lambda families of some types, and numerals.
+  * tcMatchTyX_BM matches through one saturated family (go_fam_fam in
+    GHC.Core.Unify). It does not match a head variable (s2 x against ids x),
+    a partial family in the pattern (mapL (plus m) xs), a pattern under a
+    foreach binder, or two occurrences of a variable whose casts differ.
+    tcMatchRetainedTyX_BM does not match these either.
+  * A small matcher of our own matches what GHC matches (except 2 pairs at
+    an ill-kinded state of a :~~: goal), and also these cases. It checks
+    the kind of each binding: this removes 3388 bindings of the wrong kind
+    that matchIndex accepts.
+  * substTy panics when the substituted variable is in the type of a
+    function head, as r :: Fin m -> Nat with m := 'Succ n. The in-scope set
+    must hold each free Id with its type substituted. With an empty in-scope
+    set, substTy captures a foreach binder.
+  * normaliseType panics on a TermVarTy of an imported Id, and on a
+    TermAppTy whose head is not a function.
+  * A raw AppTy (TermVarTy g) x is not TermAppTy g x: build it with mkAppTy.
+
+Cost. A bench job (ghc-bench-job, which runs alone) measured each call at
+-O0, the build of the evaluation:
+  * normaliseType takes 18 to 54 times the time of normalForm. A memo
+    removes most of this cost, because the inputs repeat: 479 distinct
+    inputs in 1.35 million calls.
+  * A TypeMap lookup takes 6 to 44 times a lookup in a Set of Index terms.
+  * tcMatchTyX_BM and the small matcher take 3.4 to 4.1 times matchIndex. A
+    memo cannot remove this cost.
+The heavy holes make many of these calls: decLE (Succ m) (Succ n) makes 1.35
+million normalForm calls and 98 million matchIndex calls, and substitution
+n l t makes 35.5 million and 276 million.
+
+Order. The fold of a TypeMap depends on the order of insertion, not on the
+uniques (Note [foldTM determinism] in GHC.Data.TrieMap). The search needs Ord
+on its states, and GHC's Type has no deterministic Ord. Thus a search on
+GHC's types needs Int ids in the order of discovery.
+
+Decision: the search keeps Index terms. normaliseType is for the translation
+only, once for each input type (now for numerals only, Note [Numerals of a
+Peano type]).
+-}
+
 {- | A GHC type as a type of the search, with the names of its variables
-from the given function. See Note [A hole as a problem].
+from the given function. See Note [A hole as a problem] and Note [The
+search on GHC's types].
 -}
 typeOf :: (Var -> Text) -> Type -> Maybe Dependent.Type
 typeOf named typ
