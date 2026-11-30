@@ -1,10 +1,10 @@
-{-# LANGUAGE DataKinds, DependentTypes, TypeFamilies, TypeOperators #-}
+{-# LANGUAGE DataKinds, DependentTypes, NoImplicitPrelude, TypeFamilies, TypeOperators #-}
 {-# LANGUAGE UndecidableInstances #-}
 {-# OPTIONS_GHC -fwrite-source-equations #-}
 -- | The list functions of the Lists chapter of PLFH.
 module ListDefs (map (..), rev (..), shunt (..), foldr (..)) where
 
-import Prelude hiding (foldr, map)
+import Prelude.Dependent hiding (map)
 import GHC.Types (List)
 
 map :: (a -> b) -> List a -> List b

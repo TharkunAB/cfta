@@ -1,4 +1,4 @@
-{-# LANGUAGE AllowAmbiguousTypes, DataKinds, DependentTypes, GADTs, NoListTuplePuns, TypeOperators #-}
+{-# LANGUAGE AllowAmbiguousTypes, DataKinds, DependentTypes, NoImplicitPrelude, GADTs, NoListTuplePuns, TypeOperators #-}
 -- | The step cases that cfta-proof-search finds for the Lists chapter of
 -- PLFH. A lemma that a candidate only uses has no proof here. Where the fork
 -- rejects the first candidate, the body is the term form of the same
@@ -9,8 +9,9 @@ module ListChecks where
 
 import Data.Nat.Dependent (Nat (..), plus)
 import Data.Type.Equality.Dependent ((:~:) (..), cong, sym, trans)
-import ListDefs (foldr, map, rev, shunt)
-import Prelude hiding (foldr, map)
+import ListDefs (foldr (..), map (..), rev (..), shunt (..))
+import Prelude (undefined)
+import Prelude.Dependent hiding (map)
 import GHC.Types (List)
 
 plusAssoc :: foreach (m :: Nat) -> foreach (n :: Nat) -> foreach (p :: Nat) -> plus (plus m n) p :~: plus m (plus n p)
