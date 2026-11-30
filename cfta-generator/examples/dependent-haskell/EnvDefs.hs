@@ -3,7 +3,7 @@
 {-# OPTIONS_GHC -fwrite-source-equations #-}
 -- | Environments indexed by their length, as in PLFH's BigStep chapter, with
 -- naturals in place of closures.
-module EnvDefs (Fin (..), Env (..), lookupEnv) where
+module EnvDefs (Fin (..), Env (..), lookupEnv (..)) where
 
 import Data.Kind (Type)
 import Data.Nat.Dependent (Nat (..))

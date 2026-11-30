@@ -2,7 +2,7 @@
 {-# LANGUAGE UndecidableInstances #-}
 {-# OPTIONS_GHC -fwrite-source-equations #-}
 -- | The arithmetic of the Naturals chapter of PLFH, over dependent-base's naturals.
-module PlfhDefs (times, pow, monus) where
+module PlfhDefs (times (..), pow (..), monus (..)) where
 
 import Data.Nat.Dependent (Nat (..), plus)
 

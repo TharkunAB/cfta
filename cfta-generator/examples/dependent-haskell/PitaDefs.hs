@@ -2,7 +2,7 @@
 {-# LANGUAGE UndecidableInstances #-}
 {-# OPTIONS_GHC -fwrite-source-equations #-}
 -- | An accumulating reverse, for the accumulator case of the candidates.
-module PitaDefs (revOnto) where
+module PitaDefs (revOnto (..)) where
 import GHC.Types (List)
 
 revOnto :: List a -> List a -> List a
