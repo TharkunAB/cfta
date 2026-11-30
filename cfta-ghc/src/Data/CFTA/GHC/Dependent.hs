@@ -8,10 +8,13 @@ programs for holes with dependent types, from the proof search of
 
 > {-# OPTIONS_GHC -fplugin=Data.CFTA.GHC.Dependent #-}
 
-The plugin goes in the pragma of the module with the holes, and the module
-typechecks only (-fno-code): with a plugin, the fork turns off the source
-tables of the modules that it compiles (entry 6 of pita-notes.md in the
-fork's checkout).
+The plugin goes in the pragma of the module with the holes, and not on the
+command line: with a plugin, the fork turns off the source tables of the
+modules that it compiles, and a module can then fail to typecheck (entry 6
+of pita-notes.md in the fork's checkout). Compile the modules at -O0, as
+cfta-ghc/test/dependent/check.sh does, and not with -fno-code: with
+-fno-code, the interface of an imported module holds fewer checked
+equations (entry 12).
 
 For each hole, the plugin translates the hole to a problem of the proof
 search (see Note [A hole as a problem]), and gives the search's candidates
