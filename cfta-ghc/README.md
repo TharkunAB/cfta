@@ -6,9 +6,13 @@ proposes programs over GHC components, and a walk inside GHC's typechecker
 checks each program prefix by prefix. The entry point runs inside an
 existing `TcM` context, so that a typed-hole plugin can call it.
 
-**Scope: GHC 9.14 only.** The package uses GHC's typechecker API (the `ghc`
-library), which changes between major versions; the bound is
-`ghc >=9.14 && <9.15`.
+**Scope: GHC 9.14, and GHC 10.1 of the Dependent Haskell fork.** The
+package uses GHC's typechecker API (the `ghc` library), which changes
+between major versions; the bound is `ghc >=9.14 && <9.15`. On the branch
+`dependent-haskell`, the project file `cabal.project.dependent-haskell`
+lifts the bound for the fork (see [Building on the Dependent Haskell
+fork](../docs/dependent-haskell-fork.md)). `Data.CFTA.GHC.Dependent` builds
+with the fork only.
 
 | Module | Purpose |
 | --- | --- |
@@ -16,6 +20,7 @@ library), which changes between major versions; the bound is
 | `Data.CFTA.GHC.HoleFits` | A typed-hole plugin: fits of several components after GHC's own valid hole fits. |
 | `Data.CFTA.GHC.Erase` | GHC types as Hectare's types, curried or first-order, with the class contexts erased. |
 | `Data.CFTA.GHC.Internal.Check` | One step of a program walk in `TcM` on the machinery of GHC's hole fits, and freeze and restore of unification variables; exposed for integration, not covered by the PVP contract. |
+| `Data.CFTA.GHC.Dependent` | A typed-hole plugin for the Dependent Haskell fork: proofs for holes with dependent types. See "The Dependent Haskell plugin". |
 
 ## The synthesizer
 
@@ -288,6 +293,83 @@ model under its own license.
 
 The tests and the benchmark need `ghc` on the `PATH` (for `ghc --print-libdir`),
 or the variable `GHC_LIBDIR`.
+
+## The Dependent Haskell plugin
+
+`Data.CFTA.GHC.Dependent` gives proofs for typed holes with dependent types,
+from the proof search of `Data.CFTA.Gen.Synthesis.Dependent` in
+`cfta-generator`. GHC checks each proof in the hole's environment, and the
+plugin gives the proofs that GHC accepts before GHC's own fits. The plugin
+builds with the Dependent Haskell fork of GHC only. [Dependent tree
+automata](../docs/dependent-tree-automata.md#the-ghc-host) describes how it
+works.
+
+Build the plugin from the root of the workspace on the branch
+`dependent-haskell`:
+
+```sh
+cabal build cfta-ghc --project-file=cabal.project.dependent-haskell
+```
+
+The build needs four Hackage packages with a patch for GHC 10.1, as local
+packages in the file `cabal.project.dependent-haskell.local`. [Building on
+the Dependent Haskell fork](../docs/dependent-haskell-fork.md) lists the
+patches. A promotion of the fork's compiler (`~/Code/ghc/_build/current`)
+keeps its version and the unit ids of its packages. After a promotion, move
+the store directory `ghc-10.1.20261115.1-inplace` and the build directory
+`dist-newstyle/build/x86_64-linux/ghc-10.1.20261115.1` aside, and build
+again.
+
+Put the plugin in the pragma of the module with the holes, and not on the
+command line, so that the imported modules compile without it (entry 6 of
+`pita-notes.md` in the fork's checkout):
+
+```haskell
+{-# LANGUAGE DataKinds, DependentTypes, GADTs, TypeOperators #-}
+{-# OPTIONS_GHC -fplugin=Data.CFTA.GHC.Dependent #-}
+
+stepCase :: foreach (m :: Nat) -> foreach (n :: Nat) -> plus m n :~: plus n m -> plus ('Succ m) n :~: plus n ('Succ m)
+stepCase m n ih = _
+```
+
+The module imports `Nat`, `plus`, `plusSucc`, and `(:~:)` from
+dependent-base, as `test/dependent/PiTAHoles.hs` does. `DependentTypes`
+does not imply `NoListTuplePuns`: a module that writes lists in types, as
+`xs ++ []`, also turns on `NoListTuplePuns`. Compile it at `-O0`
+in `cabal exec`, so that GHC finds the package of the plugin. With
+`-fno-code`, the interface of an imported module holds fewer checked
+equations (entry 12), and fewer proofs check:
+
+```sh
+cabal exec -v0 --project-file=cabal.project.dependent-haskell -- \
+    ~/Code/ghc/_build/current/source/_build/stage1/bin/ghc \
+    -O0 -c --make -no-link -outputdir OUT \
+    -package cfta-ghc -package ghc-experimental -package ghc-internal \
+    -iSOURCES Proofs.hs
+```
+
+GHC then gives the proofs as valid hole fits:
+
+```
+    • Found hole: _ :: Succ (plus m n) :~: plus n (Succ m)
+      ...
+      Valid hole fits include
+        case ih of Refl -> case plusSucc n m of Refl -> Refl
+        trans (cong Succ ih) (sym (plusSucc n m))
+```
+
+The options of the plugin:
+
+```
+-fplugin-opt=Data.CFTA.GHC.Dependent:fits=6    the number of fits
+-fplugin-opt=Data.CFTA.GHC.Dependent:debug     print each hole's problem
+-fplugin-opt=Data.CFTA.GHC.Dependent:try=TEXT  check TEXT at each hole, and print the result
+```
+
+`test/dependent/check.sh` runs the plugin on the holes of
+`test/dependent/PiTAHoles.hs` and compares the fits with
+`PiTAHoles.golden`. `test/dependent/evaluate.sh` runs it on each clause of
+the proofs of a corpus, as PLFH or dependent-base.
 
 ## Limits
 
