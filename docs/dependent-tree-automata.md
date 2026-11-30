@@ -1,7 +1,8 @@
 # Dependent tree automata
 
-Status: 2026-11-26. `Data.CFTA.Gen.Synthesis.Dependent` has the core of
-index terms and normal forms, the search for equality goals and for goals
+Status: 2026-11-26. `Data.CFTA.Gen.Dependent.Index` has the core of index
+terms and normal forms (it was part of the search module until 2026-12-01).
+`Data.CFTA.Gen.Synthesis.Dependent` has the search for equality goals and for goals
 of relations and vectors (`search`, `candidates`), proofs from types with no
 value, matches on `Refl`, and case splits for whole proofs by induction, on
 evidence, and on a recursive call (`splits`). The plugin also searches at a

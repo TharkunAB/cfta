@@ -1281,7 +1281,7 @@ equationsOf constructor = do
             <*> result (cab_rhs branch)
     -- A right side of kind Type, as the Vec a n of the lambda of a some type,
     -- is a type. See Note [Equations of a type] in
-    -- Data.CFTA.Gen.Synthesis.Dependent.
+    -- Data.CFTA.Gen.Dependent.Index.
     result right =
         (Dependent.IndexResult <$> indexOf nameOf right)
             <|> (guard (typeKind right `eqType` liftedTypeKind) *> (Dependent.TypeResult <$> typeOf nameOf right))
@@ -1514,7 +1514,7 @@ indexOf named typ = case typ of
         | isFamilyTyCon constructor ->
             ICall (functionName constructor) <$> traverse (indexOf named) (filterOutInvisibleTypes constructor arguments)
         -- A section of the equality, as the (:~:) x of In x xs = Any ((:~:) x)
-        -- xs. See Note [Sections of the equality] in Data.CFTA.Gen.Synthesis.Dependent.
+        -- xs. See Note [Sections of the equality] in Data.CFTA.Gen.Dependent.Index.
         | nameOf constructor == ":~:" ->
             ICon ":~:" <$> traverse (indexOf named) (filterOutInvisibleTypes constructor arguments)
     -- A call of a variable: f x is TermAppTy f x for a term variable f, and a
