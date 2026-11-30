@@ -23,21 +23,26 @@ head.hackage overlay with `:merge`. `:override` hides the newer Hackage
 versions of a package that head.hackage also has (for example
 `th-abstraction-0.7`).
 
-## Status on 2026-11-28
+## Status on 2026-11-30
 
-With four local patches, on compiler `27c5c24a1c` (promoted on 2026-11-28),
+With four local patches, on compiler `e2901780fa` (promoted on 2026-11-30),
 every package builds (`cabal build all`), and the tests of `cfta-ghc` pass.
-So they did on `6e289fe712`, `1c3e15b3ed`, `b1b9a0d10b`, `4f37fd3c37`,
+So they did on `154d529ba1`, `27c5c24a1c`, `6e289fe712`, `1c3e15b3ed`, `b1b9a0d10b`, `4f37fd3c37`,
 `d97fedfd48` (Wave 18), and `66f71ab0eb` (Wave 17, after a first build
 `e066eaa57e` of the same changes). On `f2f67bfff6`, between Wave 18 and
 `4f37fd3c37`, GHC panicked at a hole in a definition that another
 definition calls (entry 16 of `pita-notes.md`). A promotion can change only the compiler
 library (`libHSghc-*.so` under `_build/stage1/lib`): the `ghc` executable
 links it dynamically, so its bytes stay the same. Wave 17 names the extension `DependentTypes` (it was
-`ExperimentalDependentTypes`), and the extension has no list puns: in a type,
-`[a]` is a promoted list, the list type is `List a` (from `GHC.Types`), and the
-empty list is `[]` without a tick. A module that keeps the puns turns on
-`ListTuplePuns`, as dependent-base does.
+`ExperimentalDependentTypes`). Since `6df04e1a00`, the extension does not
+imply `NoListTuplePuns`. A module that writes lists in types turns on
+`NoListTuplePuns`: then, in a type, `[a]` is a promoted list, the list type
+is `List a` (from `GHC.Types`), and the empty list is `[]` without a tick.
+Since `e2901780fa`, an importer reduces a call of `f` in a type only when
+the defining module exports `f (..)`. The examples of `cfta-generator`
+export and import their definitions with `(..)`, and the list examples take
+`(++)` from `Prelude.Dependent` of dependent-base (entry 19 of
+`pita-notes.md`).
 A promotion of `_build/current` keeps the compiler's version and the
 `-inplace` unit ids of its packages, so cabal does not see that the
 interfaces of the boot packages changed. After a promotion, move the store
@@ -101,7 +106,7 @@ or from the source directory `PITA_BASE`. Other work changes the checkout,
 so use a copy at a fixed revision when the checkout does not compile:
 
 ```sh
-git -C ~/Code/dependent-base archive c4bdeec | tar -x -C COPY
+git -C ~/Code/dependent-base archive d0d9551 | tar -x -C COPY
 PITA_BASE=COPY/src cfta-ghc/test/dependent/check.sh
 ```
 

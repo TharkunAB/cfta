@@ -690,6 +690,12 @@ dependent-base (`c4bdeec`), the plugin at `b8e837a83` gets these numbers:
 | dependent-base `c6cc557`, `6e289fe712` | 385 | 376 | 322 | 0 |
 | PLFH `3a0f1ed`, `27c5c24a1c` | 301 | 286 | 192 | 0 |
 | dependent-base `c6cc557`, `27c5c24a1c` | 385 | 376 | 322 | 0 |
+| PLFH `6cb2baf`, `154d529ba1` | 301 | 288 | 192 | 0 |
+| dependent-base `c6cc557`, `154d529ba1` | 385 | 373 | 320 | 2 |
+| PLFH `fee9d0d`, `f818a0f112` | 301 | 288 | 192 | 0 |
+| dependent-base `c6cc557`, `f818a0f112` | 385 | 374 | 321 | 1 |
+| PLFH `40b2b7f`, `e2901780fa` | 301 | 288 | 192 | 0 |
+| dependent-base `d0d9551`, `e2901780fa` | 414 | 402 | 339 | 0 |
 
 GHC reports no hole for 29 holes of PLFH: `Substitution.hs` and
 `Denotational.hs` of `c391b01` do not compile on `66f71ab0eb`, also without
@@ -778,6 +784,20 @@ nm p`. The definitions after a hole are now components too, so `snocVec
 VNil y = _` of dependent-base gets `replicateVec (Succ Zero) y` before
 `VCons y VNil`, its original proof: the index arguments of a use add
 nothing to its cost.
+
+On `154d529ba1` and `f818a0f112`, the plugin is at `da991c542`, which binds
+a rule's variable from the proof of a parameter (`cbba8df11`). The holes
+that GHC does not report have an error of `cabal exec` (Cabal-7158, "not
+enough bytes") when two workers run it at the same time. Since `fd3565b8d`,
+the evaluation runs such a hole again. On `e2901780fa`, the plugin at
+`fd3565b8d` also reduces a family whose equation gives a type (`963d72fd8`,
+Note [Equations of a type]), so `packListVec xs = _` and
+`splitAtAppendVec Zero xs = _` get their original proofs. dependent-base
+`d0d9551` has 29 more holes than `c6cc557`. Five of them are new misses:
+`compareNatTrans (Succ a) (Succ b) (Succ c) ab bc = _`, whose proof is a
+recursive call with the two hypotheses, and four audited axioms of
+`Data.Type.Ord.Dependent.Axioms` (`cmpNatFlip`, `cmpNatTrans`,
+`cmpSymbolFlip`, `cmpSymbolTrans`), whose proofs are `unsafeCoerce`.
 
 The 19 misses of PLFH on `1c3e15b3ed`:
 
