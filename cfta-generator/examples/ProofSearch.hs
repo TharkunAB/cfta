@@ -57,6 +57,10 @@ size xs = call "size" [xs]
 (=~) :: Index -> Index -> Type
 left =~ right = TCon ":~:" [TIndex left, TIndex right]
 
+-- An equation whose result is an index term.
+equation :: [Pattern] -> Index -> Equation
+equation patterns = Equation patterns . IndexResult
+
 nat, list :: Type
 nat = TCon "Nat" []
 list = TCon "[]" [TVar "a"]
@@ -68,17 +72,17 @@ equations =
         [
             ( "plus"
             ,
-                [ Equation [PCon "Zero" [], PVar "n"] (var "n")
-                , Equation [PCon "Succ" [PVar "m"], PVar "n"] (suc (plus (var "m") (var "n")))
+                [ equation [PCon "Zero" [], PVar "n"] (var "n")
+                , equation [PCon "Succ" [PVar "m"], PVar "n"] (suc (plus (var "m") (var "n")))
                 ]
             )
-        , ("size", [Equation [PCon "[]" []] zero, Equation [PCon ":" [PWild, PVar "xs"]] (suc (size (var "xs")))])
+        , ("size", [equation [PCon "[]" []] zero, equation [PCon ":" [PWild, PVar "xs"]] (suc (size (var "xs")))])
         ,
             ( "zip"
             ,
-                [ Equation [PCon "[]" [], PWild] nil
-                , Equation [PWild, PCon "[]" []] nil
-                , Equation
+                [ equation [PCon "[]" [], PWild] nil
+                , equation [PWild, PCon "[]" []] nil
+                , equation
                     [PCon ":" [PVar "x", PVar "xs"], PCon ":" [PVar "y", PVar "ys"]]
                     (cons (ICon "(,)" [var "x", var "y"]) (zipList (var "xs") (var "ys")))
                 ]
@@ -86,23 +90,23 @@ equations =
         ,
             ( "minSize"
             ,
-                [ Equation [PCon "Zero" [], PWild] zero
-                , Equation [PWild, PCon "Zero" []] zero
-                , Equation [PCon "Succ" [PVar "m"], PCon "Succ" [PVar "n"]] (suc (minSize (var "m") (var "n")))
+                [ equation [PCon "Zero" [], PWild] zero
+                , equation [PWild, PCon "Zero" []] zero
+                , equation [PCon "Succ" [PVar "m"], PCon "Succ" [PVar "n"]] (suc (minSize (var "m") (var "n")))
                 ]
             )
         ,
             ( "++"
             ,
-                [ Equation [PCon "[]" [], PVar "ys"] (var "ys")
-                , Equation [PCon ":" [PVar "x", PVar "xs"], PVar "ys"] (cons (var "x") (append (var "xs") (var "ys")))
+                [ equation [PCon "[]" [], PVar "ys"] (var "ys")
+                , equation [PCon ":" [PVar "x", PVar "xs"], PVar "ys"] (cons (var "x") (append (var "xs") (var "ys")))
                 ]
             )
         ,
             ( "reverseOnto"
             ,
-                [ Equation [PCon "[]" [], PVar "acc"] (var "acc")
-                , Equation [PCon ":" [PVar "x", PVar "xs"], PVar "acc"] (reverseOnto (var "xs") (cons (var "x") (var "acc")))
+                [ equation [PCon "[]" [], PVar "acc"] (var "acc")
+                , equation [PCon ":" [PVar "x", PVar "xs"], PVar "acc"] (reverseOnto (var "xs") (cons (var "x") (var "acc")))
                 ]
             )
         ]
@@ -313,23 +317,23 @@ plfhEquations =
             [
                 ( "times"
                 ,
-                    [ Equation [PCon "Zero" [], PWild] zero
-                    , Equation [PCon "Succ" [PVar "m"], PVar "n"] (plus (var "n") (times (var "m") (var "n")))
+                    [ equation [PCon "Zero" [], PWild] zero
+                    , equation [PCon "Succ" [PVar "m"], PVar "n"] (plus (var "n") (times (var "m") (var "n")))
                     ]
                 )
             ,
                 ( "pow"
                 ,
-                    [ Equation [PWild, PCon "Zero" []] (suc zero)
-                    , Equation [PVar "m", PCon "Succ" [PVar "n"]] (times (var "m") (pow (var "m") (var "n")))
+                    [ equation [PWild, PCon "Zero" []] (suc zero)
+                    , equation [PVar "m", PCon "Succ" [PVar "n"]] (times (var "m") (pow (var "m") (var "n")))
                     ]
                 )
             ,
                 ( "monus"
                 ,
-                    [ Equation [PVar "m", PCon "Zero" []] (var "m")
-                    , Equation [PCon "Zero" [], PCon "Succ" [PWild]] zero
-                    , Equation [PCon "Succ" [PVar "m"], PCon "Succ" [PVar "n"]] (monus (var "m") (var "n"))
+                    [ equation [PVar "m", PCon "Zero" []] (var "m")
+                    , equation [PCon "Zero" [], PCon "Succ" [PWild]] zero
+                    , equation [PCon "Succ" [PVar "m"], PCon "Succ" [PVar "n"]] (monus (var "m") (var "n"))
                     ]
                 )
             ]
@@ -655,8 +659,8 @@ envEquations =
             [
                 ( "lookupEnv"
                 ,
-                    [ Equation [PCon "ECons" [PVar "c", PWild], PCon "FZ" []] (var "c")
-                    , Equation [PCon "ECons" [PWild, PVar "e"], PCon "FS" [PVar "x"]] (lookupEnv (var "e") (var "x"))
+                    [ equation [PCon "ECons" [PVar "c", PWild], PCon "FZ" []] (var "c")
+                    , equation [PCon "ECons" [PWild, PVar "e"], PCon "FS" [PVar "x"]] (lookupEnv (var "e") (var "x"))
                     ]
                 )
             ]
@@ -738,26 +742,26 @@ listEquations =
             [
                 ( "map"
                 ,
-                    [ Equation [PWild, PCon "[]" []] nil
-                    , Equation [PVar "f", PCon ":" [PVar "x", PVar "xs"]] (cons (call "f" [var "x"]) (mapList (var "f") (var "xs")))
+                    [ equation [PWild, PCon "[]" []] nil
+                    , equation [PVar "f", PCon ":" [PVar "x", PVar "xs"]] (cons (call "f" [var "x"]) (mapList (var "f") (var "xs")))
                     ]
                 )
             ,
                 ( "rev"
-                , [Equation [PCon "[]" []] nil, Equation [PCon ":" [PVar "x", PVar "xs"]] (append (rev (var "xs")) (singleton (var "x")))]
+                , [equation [PCon "[]" []] nil, equation [PCon ":" [PVar "x", PVar "xs"]] (append (rev (var "xs")) (singleton (var "x")))]
                 )
             ,
                 ( "shunt"
                 ,
-                    [ Equation [PCon "[]" [], PVar "ys"] (var "ys")
-                    , Equation [PCon ":" [PVar "x", PVar "xs"], PVar "ys"] (shunt (var "xs") (cons (var "x") (var "ys")))
+                    [ equation [PCon "[]" [], PVar "ys"] (var "ys")
+                    , equation [PCon ":" [PVar "x", PVar "xs"], PVar "ys"] (shunt (var "xs") (cons (var "x") (var "ys")))
                     ]
                 )
             ,
                 ( "foldr"
                 ,
-                    [ Equation [PWild, PVar "z", PCon "[]" []] (var "z")
-                    , Equation
+                    [ equation [PWild, PVar "z", PCon "[]" []] (var "z")
+                    , equation
                         [PVar "f", PVar "z", PCon ":" [PVar "x", PVar "xs"]]
                         (call "f" [var "x", call "foldr" [var "f", var "z", var "xs"]])
                     ]

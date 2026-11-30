@@ -1275,7 +1275,13 @@ equationsOf constructor = do
     equation branch =
         Equation
             <$> traverse patternOf (filterOutInvisibleTypes constructor (cab_lhs branch))
-            <*> indexOf nameOf (cab_rhs branch)
+            <*> result (cab_rhs branch)
+    -- A right side of kind Type, as the Vec a n of the lambda of a some type,
+    -- is a type. See Note [Equations of a type] in
+    -- Data.CFTA.Gen.Synthesis.Dependent.
+    result right =
+        (Dependent.IndexResult <$> indexOf nameOf right)
+            <|> (guard (typeKind right `eqType` liftedTypeKind) *> (Dependent.TypeResult <$> typeOf nameOf right))
 
 -- | The scheme of a family (by the name of its function) or of a promoted constructor.
 schemeOf :: TyCon -> Maybe (Text, Scheme)

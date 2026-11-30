@@ -24,6 +24,7 @@ module Data.CFTA.Gen.Synthesis.Dependent (
     -- * Equations and normal forms
     Pattern (..),
     Equation (..),
+    Result (..),
     Equations,
     normalForm,
     normalType,
@@ -115,9 +116,35 @@ The result names the variables of the patterns.
 -}
 data Equation = Equation
     { equationPatterns :: ![Pattern]
-    , equationResult :: !Index
+    , equationResult :: !Result
     }
     deriving (Eq, Ord, Show, Read)
+
+-- | The result of an equation: an index term, or a type. See Note [Equations of a type].
+data Result
+    = IndexResult !Index
+    | TypeResult !Type
+    deriving (Eq, Ord, Show, Read)
+
+{- Note [Equations of a type]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+The lambda of a `some` type is a family whose equation gives a type. For
+
+    type SomeVec a = some (n :: Nat) | Vec a n
+
+the fork writes the family $lambda:SomeVec:0-sigma a n with the right side
+Vec a n. An index term has no kinds, so the host translates such a right
+side as a type (TypeResult): there the host knows the kind of each variable,
+and a is a TVar and n a TIndex. normalForm does not use such an equation,
+because its result is no index term. normalType does: at the call of
+the family to a and size xs, it binds the pattern variables in both maps,
+a as the type variable a and n as size xs, and gives Vec a (size xs).
+So the second argument of Pair (size xs) (fromListVec xs) has the type of
+fromListVec xs. A pattern variable can stand both in a type and in an index,
+as the a that $lambda:SplitVec:0-sigma passes on to $lambda:SplitVec:1-sigma.
+A pattern variable that stands in a type binds only a variable: SomeVec Nat
+does not translate, because the host writes no type as an index term.
+-}
 
 {- | The equations of each function, in order. A function without equations
 has no normal form other than its calls.
@@ -166,15 +193,23 @@ normalForm equations = go
         IVar _ -> index
         ICon constructor arguments -> ICon constructor (map go arguments)
         ICall function arguments -> reduce function (map go arguments)
-    reduce function arguments =
-        maybe (ICall function arguments) (pick []) (Map.lookup function equations)
-      where
-        pick _ [] = ICall function arguments
-        pick earlier (equation : later) = case matchPatterns (equationPatterns equation) arguments of
-            Just bindings
-                | all (\before -> apart before arguments || compatible before equation) earlier ->
-                    go (substituteIndex bindings (equationResult equation))
-            _ -> pick (equation : earlier) later
+    reduce function arguments = case applicable equations function arguments of
+        Just (bindings, IndexResult result) -> go (substituteIndex bindings result)
+        -- See Note [Equations of a type].
+        _ -> ICall function arguments
+
+{- | The equation of a function that applies to the arguments, and the
+bindings of its patterns. See Note [Closed-family normal forms].
+-}
+applicable :: Equations -> Name -> [Index] -> Maybe (Map Name Index, Result)
+applicable equations function arguments = Map.lookup function equations >>= pick []
+  where
+    pick _ [] = Nothing
+    pick earlier (equation : later) = case matchPatterns (equationPatterns equation) arguments of
+        Just bindings
+            | all (\before -> apart before arguments || compatible before equation) earlier ->
+                Just (bindings, equationResult equation)
+        _ -> pick (equation : earlier) later
 
 {- | The normal form of each index term in a type. An index term that is an
 equality is the equality type. See Note [Sections of the equality].
@@ -185,7 +220,17 @@ normalType equations typ = case typ of
     TVar _ -> typ
     TIndex index -> case normalForm equations index of
         ICon ":~:" [left, right] -> TCon ":~:" [TIndex left, TIndex right]
+        -- See Note [Equations of a type].
+        ICall function arguments
+            | Just (bindings, TypeResult result) <- applicable equations function arguments
+            , let types = Map.mapMaybe asType bindings
+            , all (`Map.member` types) (Set.intersection (typeVariablesOf result) (Map.keysSet bindings)) ->
+                normalType equations (substituteType (Substitution bindings types) result)
         index' -> TIndex index'
+  where
+    asType value = case value of
+        IVar variable -> Just (TVar variable)
+        _ -> Nothing
 
 {- Note [Sections of the equality]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -237,9 +282,10 @@ compatible :: Equation -> Equation -> Bool
 compatible first second =
     case unifyAll (rename "1." (equationPatterns first)) (rename "2." (equationPatterns second)) of
         Nothing -> True
-        Just unifier ->
-            substituteIndex unifier (renameIndex "1." (equationResult first))
-                == substituteIndex unifier (renameIndex "2." (equationResult second))
+        Just unifier -> case (equationResult first, equationResult second) of
+            (IndexResult left, IndexResult right) ->
+                substituteIndex unifier (renameIndex "1." left) == substituteIndex unifier (renameIndex "2." right)
+            _ -> False
   where
     -- The prefixes keep the variables of the two equations apart. Each
     -- wildcard becomes a variable with the name of its place, so that two
