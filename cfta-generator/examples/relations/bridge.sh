@@ -1,14 +1,16 @@
 #!/usr/bin/env bash
-# Spike: RelGen.hs enumerates the System F typing derivations of the kernel
-# of dependent-haskell-core, and Bridge.hs runs the kernel on each term: its
-# checker must give the generated type, and its evaluator runs the term. For
-# each size up to RAW_SIZE, Bridge.hs also counts the raw expressions that
-# the kernel accepts, and compares the count with the generated count.
+# SystemF.hs gives the System F typing rules of the kernel of
+# dependent-haskell-core as relations of Data.CFTA.Gen.Dependent.Relation,
+# and Bridge.hs runs the kernel on their derivations: all of them up to
+# MAX_SIZE, every raw expression up to RAW_SIZE (to compare the number that
+# the kernel accepts with the number of derivations), and SAMPLES uniform
+# samples of SAMPLE_SIZE. The kernel's checker must give each term the
+# generated type, and its evaluator runs the term.
 #
 # Build cfta-generator with the fork first:
 #
 #   cabal build cfta-generator --project-file=cabal.project.dependent-haskell
-#   cfta-generator/examples/relations/bridge.sh MAX_SIZE RAW_SIZE
+#   cfta-generator/examples/relations/bridge.sh MAX_SIZE RAW_SIZE SAMPLE_SIZE SAMPLES
 #
 # PITA_STORE is the store directory of the build (default ~/.cabal/store),
 # DHCORE the checkout of dependent-haskell-core, and DEPENDENT_BASE the source
@@ -26,6 +28,6 @@ trap 'rm -rf "$out"' EXIT
 # The package cfta-generator also has a sublibrary, so the flag names the unit.
 "$ghc" -package-env - -package-db "$store" -package-db "$root/dist-newstyle/packagedb/ghc-$version" \
     -package base -package ghc-experimental -package ghc-internal \
-    -package-id cfta-generator-0.1.0.0-inplace -package containers -package text -package transformers \
+    -package-id cfta-generator-0.1.0.0-inplace -package containers -package text -package QuickCheck \
     -i -i"$base" -i"$kernel" -i"$here" -O0 -v0 -outputdir "$out" --make "$here/Bridge.hs" -o "$out/bridge"
 "$out/bridge" "$@"
