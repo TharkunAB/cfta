@@ -1,12 +1,14 @@
-{- | Run the kernel of dependent-haskell-core on the System F derivations of
-"Data.CFTA.Gen.Dependent.Relation" (the relations of "SystemF"). Each term
-becomes an Expr of the kernel at runtime. The kernel's checker must give it
-the generated type, and its evaluator runs it.
+{- | Run the kernel of dependent-haskell-core on the derivations of its typing
+relations (the relations of "Kernel" in "Data.CFTA.Gen.Dependent.Relation").
+Each term becomes an Expr of the kernel at runtime. The kernel's checker
+must give it the generated type, and its evaluator runs it.
 
-The program does three runs: all the derivations up to a size; every raw
-Expr up to a size (the size of its typing derivation, if it has one), to
-compare the number that the kernel accepts with the number of derivations;
-and uniform samples of a larger size.
+With the empty signature, the program runs all the derivations up to a
+size, and every raw Expr up to a size (the size of its typing derivation, if
+it has one), to compare the number that the kernel accepts with the number
+of derivations. With the signature of the kernel's tests (Bool, Nat, and
+List), it runs all the derivations up to a size, and uniform samples of a
+larger size.
 -}
 module Main (main) where
 
@@ -24,10 +26,11 @@ import DHCore.Eval (StepsTo (..))
 import DHCore.Expr (Expr (..))
 import DHCore.Run (EvalResult (..), eval)
 import DHCore.Type (Ty (..))
+import DHCore.Typing (Decl (..), Sig)
 import Data.CFTA.Gen.Dependent.Index (Index (..))
 import Data.CFTA.Gen.Dependent.Relation (Derivation (..), countOfSize, countsUpTo, derivationsUpTo, sampleOfSize)
 import Data.Nat.Dependent (Nat (..))
-import SystemF (equations, nil, relations, zero)
+import Kernel (baseSignature, equations, nil, relations, zero)
 
 toNat :: Index -> Maybe Nat
 toNat (ICon name []) | name == Text.pack "Zero" = Just Zero
@@ -39,8 +42,20 @@ toTy (ICon name args) = case (Text.unpack name, args) of
     ("TVar", [x]) -> TVar <$> toNat x
     ("TArr", [a, b]) -> TArr <$> toTy a <*> toTy b
     ("TAll", [b]) -> TAll <$> toTy b
+    ("TCon", [d, ts]) -> TCon <$> toNat d <*> (toList ts >>= mapM toTy)
     _ -> Nothing
 toTy _ = Nothing
+
+toList :: Index -> Maybe [Index]
+toList (ICon name []) | name == Text.pack "[]" = Just []
+toList (ICon name [x, xs]) | name == Text.pack ":" = (x :) <$> toList xs
+toList _ = Nothing
+
+toSig :: Index -> Maybe Sig
+toSig index = toList index >>= mapM toDecl
+  where
+    toDecl (ICon name [k, cs]) | name == Text.pack "MkDecl" = MkDecl <$> toNat k <*> (toList cs >>= mapM (\fs -> toList fs >>= mapM toTy))
+    toDecl _ = Nothing
 
 toExpr :: Index -> Maybe Expr
 toExpr (ICon name args) = case (Text.unpack name, args) of
@@ -49,6 +64,10 @@ toExpr (ICon name args) = case (Text.unpack name, args) of
     ("EApp", [f, e]) -> EApp <$> toExpr f <*> toExpr e
     ("ETLam", [e]) -> ETLam <$> toExpr e
     ("ETApp", [e, t]) -> ETApp <$> toExpr e <*> toTy t
+    ("ECon", [d, i, ts, es]) -> ECon <$> toNat d <*> toNat i <*> (toList ts >>= mapM toTy) <*> (toList es >>= mapM toExpr)
+    ("ECase", [e, r, alts]) -> ECase <$> toExpr e <*> toTy r <*> (toList alts >>= mapM toExpr)
+    ("ELet", [a, e, b]) -> ELet <$> toTy a <*> toExpr e <*> toExpr b
+    ("EFix", [a, e]) -> EFix <$> toTy a <*> toExpr e
     _ -> Nothing
 toExpr _ = Nothing
 
@@ -57,10 +76,10 @@ traceLength StepsRefl = 0
 traceLength (StepsCons _ ss) = 1 + traceLength ss
 
 -- | The kernel's type of a closed expression, and the number of steps to a value (Nothing: out of fuel).
-kernel :: Expr -> Maybe (Ty, Maybe Int)
-kernel e = case checkClosed [] e of
+kernel :: Sig -> Expr -> Maybe (Ty, Maybe Int)
+kernel sig e = case checkClosed sig e of
     WellFormed w (Typed a d) ->
-        wfDeclsSize w `seq` derivSize d `seq` case eval [] w 1000 e d of
+        wfDeclsSize w `seq` derivSize d `seq` case eval sig w 1000 e d of
             Evaluated _ ss _ dv -> derivSize dv `seq` Just (a, Just (traceLength ss))
             OutOfFuel _ _ dv -> derivSize dv `seq` Just (a, Nothing)
     _ -> Nothing
@@ -87,12 +106,20 @@ rawExprs = map exprs [0 ..]
             <> [EApp f e | k <- [1 .. s - 2], f <- rawExprs !! k, e <- rawExprs !! (s - 1 - k)]
             <> [ETLam e | s >= 2, e <- rawExprs !! (s - 1)]
             <> [ETApp e t | k <- [1 .. s - 2], e <- rawExprs !! k, t <- rawTys !! (s - 1 - k)]
+            <> [ ELet a e b
+               | k <- [1 .. s - 3]
+               , a <- rawTys !! k
+               , l <- [1 .. s - 2 - k]
+               , e <- rawExprs !! l
+               , b <- rawExprs !! (s - 1 - k - l)
+               ]
+            <> [EFix a e | k <- [1 .. s - 2], a <- rawTys !! k, e <- rawExprs !! (s - 1 - k)]
 
--- | What the kernel says about a derivation of HasType Zero [] e a.
+-- | What the kernel says about a derivation of HasType sig Zero [] e a.
 outcome :: Derivation -> String
 outcome derivation = case derivationIndices derivation of
-    [_, _, e, a] -> case (toExpr e, toTy a) of
-        (Just e', Just a') -> case kernel e' of
+    [sig, _, _, e, a] -> case (toSig sig, toExpr e, toTy a) of
+        (Just sig', Just e', Just a') -> case kernel sig' e' of
             Just (a'', steps)
                 | a'' == a' -> case steps of
                     Just 0 -> "kernel agrees, a value"
@@ -106,25 +133,33 @@ outcome derivation = case derivationIndices derivation of
 seconds :: Integer -> Integer -> Double
 seconds start end = fromIntegral (end - start) / 1e12
 
+-- | The outcomes of some derivations, for each size.
+report :: String -> [(Int, Derivation)] -> IO ()
+report label derivations =
+    forM_ (Map.toList (Map.fromListWith (+) [((size, outcome d), 1 :: Int) | (size, d) <- derivations])) $ \((size, result), count) ->
+        printf "%s, size %2d: %7d %s\n" label size count result
+
 main :: IO ()
 main = do
     hSetBuffering stdout LineBuffering
-    [maxSizeText, rawSizeText, sampleSizeText, samplesText] <- getArgs
+    [maxSizeText, rawSizeText, baseSizeText, sampleSizeText, samplesText] <- getArgs
     let maxSize = read maxSizeText
         rawSize = read rawSizeText
+        baseSize = read baseSizeText
         sampleSize = read sampleSizeText
         samples = read samplesText
-        root = (Text.pack "HasType", [zero, nil])
+        hasType = Text.pack "HasType"
+        empty = [nil, zero, nil]
+        base = [baseSignature, zero, nil]
     start <- getCPUTime
-    let generated = uncurry (derivationsUpTo equations relations) root maxSize
-        table = Map.fromListWith (+) [((size, outcome d), 1 :: Int) | (size, ds) <- generated, d <- ds]
-    forM_ (Map.toList table) $ \((size, result), count) -> printf "size %2d: %7d %s\n" size count result
-    afterAll <- getCPUTime
-    printf "all derivations up to %d: %.2f s of CPU time\n" maxSize (seconds start afterAll)
+    let generated = derivationsUpTo equations relations hasType empty maxSize
+    report "empty signature" [(size, d) | (size, ds) <- generated, d <- ds]
+    afterEmpty <- getCPUTime
+    printf "all derivations up to %d with the empty signature: %.2f s of CPU time\n" maxSize (seconds start afterEmpty)
     let generatedCounts = Map.fromList [(size, length ds) | (size, ds) <- generated]
     forM_ [1 .. rawSize] $ \size -> do
         let raw = rawExprs !! size
-            accepted = length [() | e <- raw, Just _ <- [kernel e]]
+            accepted = length [() | e <- raw, Just _ <- [kernel [] e]]
             expected = Map.findWithDefault 0 size generatedCounts
         printf
             "size %2d: %8d raw expressions, %6d accepted by the kernel, %6d derivations%s\n"
@@ -133,18 +168,21 @@ main = do
             accepted
             expected
             (if accepted == expected then "" else "  MISMATCH" :: String)
-    let counts = uncurry (countsUpTo equations relations) root sampleSize
-    beforeSamples <- getCPUTime
+    beforeBase <- getCPUTime
+    let withBase = derivationsUpTo equations relations hasType base baseSize
+    report "base signature" [(size, d) | (size, ds) <- withBase, d <- ds]
+    afterBase <- getCPUTime
+    printf "all derivations up to %d with the base signature: %.2f s of CPU time\n" baseSize (seconds beforeBase afterBase)
+    let counts = countsUpTo equations relations hasType base sampleSize
     case sampleOfSize counts sampleSize of
         Nothing -> printf "size %d: no derivation\n" sampleSize
         Just gen -> do
             drawn <- replicateM samples (generate gen)
-            let sampled = Map.fromListWith (+) [(outcome d, 1 :: Int) | d <- drawn]
-            forM_ (Map.toList sampled) $ \(result, count) -> printf "sample of size %d: %5d %s\n" sampleSize count result
+            report "base signature, sampled" [(sampleSize, d) | d <- drawn]
             afterSamples <- getCPUTime
             printf
                 "%d samples of size %d among %d derivations: %.2f s of CPU time\n"
                 samples
                 sampleSize
                 (countOfSize counts sampleSize)
-                (seconds beforeSamples afterSamples)
+                (seconds afterBase afterSamples)

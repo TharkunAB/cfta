@@ -1,16 +1,17 @@
 #!/usr/bin/env bash
-# SystemF.hs gives the System F typing rules of the kernel of
+# Kernel.hs gives the typing rules of the System F kernel of
 # dependent-haskell-core as relations of Data.CFTA.Gen.Dependent.Relation,
-# and Bridge.hs runs the kernel on their derivations: all of them up to
-# MAX_SIZE, every raw expression up to RAW_SIZE (to compare the number that
-# the kernel accepts with the number of derivations), and SAMPLES uniform
-# samples of SAMPLE_SIZE. The kernel's checker must give each term the
-# generated type, and its evaluator runs the term.
+# and Bridge.hs runs the kernel on their derivations. With the empty
+# signature: all of them up to MAX_SIZE, and every raw expression up to
+# RAW_SIZE, to compare the number that the kernel accepts with the number of
+# derivations. With the signature of the kernel's tests: all of them up to
+# BASE_SIZE, and SAMPLES uniform samples of SAMPLE_SIZE. The kernel's checker
+# must give each term the generated type, and its evaluator runs the term.
 #
 # Build cfta-generator with the fork first:
 #
 #   cabal build cfta-generator --project-file=cabal.project.dependent-haskell
-#   cfta-generator/examples/relations/bridge.sh MAX_SIZE RAW_SIZE SAMPLE_SIZE SAMPLES
+#   cfta-generator/examples/relations/bridge.sh MAX_SIZE RAW_SIZE BASE_SIZE SAMPLE_SIZE SAMPLES
 #
 # PITA_STORE is the store directory of the build (default ~/.cabal/store),
 # DHCORE the checkout of dependent-haskell-core, and DEPENDENT_BASE the source
