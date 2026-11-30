@@ -7,7 +7,7 @@ import Data.List.Dependent.Properties (lengthZip)
 import Data.Nat.Dependent (Nat (..), minSize, plus)
 import Data.Nat.Dependent.Properties (plusComm, plusSucc, plusZero)
 import Data.Type.Equality.Dependent ((:~:) (..))
-import PitaDefs (revOnto)
+import PitaDefs (revOnto (..))
 import GHC.Types (List)
 
 zipLaw :: forall a b. foreach (xs :: List a) -> foreach (ys :: List b)

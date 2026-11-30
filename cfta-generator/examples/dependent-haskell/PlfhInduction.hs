@@ -5,7 +5,7 @@ module PlfhInduction where
 
 import Data.Nat.Dependent (Nat (..), plus)
 import Data.Type.Equality.Dependent ((:~:) (..))
-import PlfhDefs (pow, times)
+import PlfhDefs (pow (..), times (..))
 
 plusAssoc :: foreach (m :: Nat) -> foreach (n :: Nat) -> foreach (p :: Nat) -> plus (plus m n) p :~: plus m (plus n p)
 plusAssoc = undefined

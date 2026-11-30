@@ -4,7 +4,7 @@ import Data.List.Dependent (size, (++))
 import Data.Nat.Dependent (plus)
 import Data.Nat.Dependent.Properties (plusSucc)
 import Data.Type.Equality.Dependent ((:~:) (..))
-import PitaDefs (revOnto)
+import PitaDefs (revOnto (..))
 import GHC.Types (List)
 lengthAppend :: forall a. foreach (xs :: List a) -> foreach (ys :: List a) -> size (xs ++ ys) :~: plus (size xs) (size ys)
 lengthAppend xs ys = case xs of { [] -> Refl; x : xs' -> (case lengthAppend xs' ys of Refl -> Refl) }
