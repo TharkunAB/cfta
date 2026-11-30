@@ -8,7 +8,7 @@ size, and every raw Expr up to a size (the size of its typing derivation, if
 it has one), to compare the number that the kernel accepts with the number
 of derivations. With the signature of the kernel's tests (Bool, Nat, and
 List), it runs all the derivations up to a size, and uniform samples of a
-larger size.
+larger size, of HasType and of Reducible (terms that take a step).
 -}
 module Main (main) where
 
@@ -186,3 +186,17 @@ main = do
                 sampleSize
                 (countOfSize counts sampleSize)
                 (seconds afterBase afterSamples)
+    let reducible = countsUpTo equations relations (Text.pack "Reducible") base sampleSize
+    beforeReducible <- getCPUTime
+    case sampleOfSize reducible sampleSize of
+        Nothing -> printf "size %d: no reducible derivation\n" sampleSize
+        Just gen -> do
+            drawn <- replicateM samples (generate gen)
+            report "base signature, sampled from Reducible" [(sampleSize, d) | d <- drawn]
+            afterReducible <- getCPUTime
+            printf
+                "%d samples of size %d among %d derivations of Reducible: %.2f s of CPU time\n"
+                samples
+                sampleSize
+                (countOfSize reducible sampleSize)
+                (seconds beforeReducible afterReducible)

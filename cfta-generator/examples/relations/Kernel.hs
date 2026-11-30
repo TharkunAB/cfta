@@ -111,9 +111,23 @@ equations =
         , eq "arrows" [pc ":" [pv "f", pv "fs"], pv "r"] (c "TArr" [v "f", call "arrows" [v "fs", v "r"]])
         ]
 
--- | The rules of DHCore.Typing. The modes make the signature, the type scope, and the context inputs.
+{- | The rules of DHCore.Typing. The modes make the signature, the type
+scope, and the context inputs.
+
+Reducible is HasType with only the rules whose term is not a value: an
+application, a type application, a case, a let, or a fix. Its premises are
+HasType. A closed term of Reducible takes a step, so the derivations of
+Reducible reach the step cases of progress and preservation.
+-}
 relations :: Map Name Relation
-relations =
+relations = Map.insert "Reducible" reducible typing
+  where
+    reducible = case Map.lookup "HasType" typing of
+        Just (Relation modes rules) -> Relation modes [rule | rule <- rules, ruleName rule `elem` ["TyApp", "TyTApp", "TyCase", "TyLet", "TyFix"]]
+        Nothing -> Relation [] []
+
+typing :: Map Name Relation
+typing =
     Map.fromList
         [
             ( "Lt"
