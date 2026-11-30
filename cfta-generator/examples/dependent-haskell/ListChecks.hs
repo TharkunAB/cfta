@@ -1,4 +1,4 @@
-{-# LANGUAGE AllowAmbiguousTypes, DataKinds, DependentTypes, GADTs, TypeOperators #-}
+{-# LANGUAGE AllowAmbiguousTypes, DataKinds, DependentTypes, GADTs, NoListTuplePuns, TypeOperators #-}
 -- | The step cases that cfta-proof-search finds for the Lists chapter of
 -- PLFH. A lemma that a candidate only uses has no proof here. Where the fork
 -- rejects the first candidate, the body is the term form of the same

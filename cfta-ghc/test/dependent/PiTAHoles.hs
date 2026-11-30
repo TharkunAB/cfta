@@ -1,4 +1,4 @@
-{-# LANGUAGE DataKinds, EmptyCase, DependentTypes, GADTs, LambdaCase, TypeOperators #-}
+{-# LANGUAGE DataKinds, EmptyCase, DependentTypes, GADTs, LambdaCase, NoListTuplePuns, TypeOperators #-}
 {-# OPTIONS_GHC -fplugin=Data.CFTA.GHC.Dependent #-}
 -- | Holes for the PiTA plugin. check.sh compares the fits with PiTAHoles.golden.
 module PiTAHoles where
