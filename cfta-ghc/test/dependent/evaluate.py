@@ -264,10 +264,14 @@ if __name__ == "__main__":
     chunk = max(1, len(tasks) // (JOBS * 4))
     with multiprocessing.Pool(JOBS, start_worker, (multiprocessing.Value("i", 0),)) as pool:
         results = pool.map(run_hole, tasks, chunksize=chunk)
-    # A hole stalls when the queue stops the job's slice for a long time.
+    # A hole stalls when the queue stops the job's slice for a long time. Two
+    # workers can also run `cabal exec` at the same time, and then cabal can read
+    # a cache file before the other worker has written all of it (Cabal-7158,
+    # "not enough bytes"). One worker runs these holes again, one at a time.
+    again = lambda r: r["status"] == "stalled" or "[Cabal-7158]" in r.get("messages", "")
     use_work(os.path.join(out, "w1"))
     for _ in range(2):
-        results = [run_hole(task) if result["status"] == "stalled" else result for task, result in zip(tasks, results)]
+        results = [run_hole(task) if again(result) else result for task, result in zip(tasks, results)]
     json.dump(results, open(os.path.join(out, "results.json"), "w"), indent=1)
     solved = sum(1 for r in results if r["pita"])
     statuses = {s: sum(r["status"] == s for r in results) for s in sorted({r["status"] for r in results})}
