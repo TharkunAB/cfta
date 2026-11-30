@@ -176,8 +176,10 @@ premises in its own e and nothing else. So the counts keep only the
 relevant outputs, and add up the counts of the derivations that differ in
 the others.
 
-An output of a relation is relevant when a rule that has a premise of the
-relation needs it: the output index of the premise there is not a variable
+An output of a relation is relevant when a rule of the relation computes it
+with a call (a call can be stuck, and then the rule gives no derivation), or
+when a rule that has a premise of the relation needs it: the output index of
+the premise there is not a variable
 (a constructor or a call, which the output must match), or it is a variable
 that occurs at another place of the rule. Such a place is an index of a
 premise (an input, or an output of a join), an input of the conclusion, or a
@@ -200,7 +202,15 @@ relevantOutputs relations =
         (\name relation -> [Set.member (name, k) relevant | k <- [0 .. length (filter (== Out) (relationModes relation)) - 1]])
         relations
   where
-    relevant = fixpoint Set.empty
+    relevant = fixpoint (Set.fromList (concatMap computed rules))
+    -- The outputs of the conclusion of a rule that a call computes.
+    computed (name, relation, rule) =
+        [ (name, k) | (k, index) <- zip [0 :: Int ..] (withMode Out (relationModes relation) (ruleConclusion rule)), hasCall index
+        ]
+    hasCall index = case index of
+        IVar _ -> False
+        ICon _ arguments -> any hasCall arguments
+        ICall _ _ -> True
     fixpoint known =
         let known' = Set.union known (Set.fromList (concatMap (needed known) rules))
          in if known' == known then known else fixpoint known'
