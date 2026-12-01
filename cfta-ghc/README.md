@@ -11,8 +11,8 @@ package uses GHC's typechecker API (the `ghc` library), which changes
 between major versions; the bound is `ghc >=9.14 && <9.15`. On the branch
 `dependent-haskell`, the project file `cabal.project.dependent-haskell`
 lifts the bound for the fork (see [Building on the Dependent Haskell
-fork](../docs/dependent-haskell-fork.md)). `Data.CFTA.GHC.Dependent` builds
-with the fork only.
+fork](../docs/dependent-haskell-fork.md)). `Data.CFTA.GHC.Dependent` and
+`Data.CFTA.GHC.Relations` build with the fork only.
 
 | Module | Purpose |
 | --- | --- |
@@ -21,6 +21,7 @@ with the fork only.
 | `Data.CFTA.GHC.Erase` | GHC types as Hectare's types, curried or first-order, with the class contexts erased. |
 | `Data.CFTA.GHC.Internal.Check` | One step of a program walk in `TcM` on the machinery of GHC's hole fits, and freeze and restore of unification variables; exposed for integration, not covered by the PVP contract. |
 | `Data.CFTA.GHC.Dependent` | A typed-hole plugin for the Dependent Haskell fork: proofs for holes with dependent types. See "The Dependent Haskell plugin". |
+| `Data.CFTA.GHC.Relations` | The rules of GADT relations and the equations of their index functions, read from GHC as values of `Data.CFTA.Gen.Dependent.Relation`, and a frontend plugin (`ghc --frontend Data.CFTA.GHC.Relations`) that writes them for a program that generates derivations. |
 
 ## The synthesizer
 

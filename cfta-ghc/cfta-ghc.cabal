@@ -59,9 +59,12 @@ library
     Data.CFTA.GHC.Session
     Data.CFTA.GHC.States
 
-  -- The proof search plugin needs the Dependent Haskell fork of GHC.
+  -- The proof search plugin and the relation reader need the Dependent
+  -- Haskell fork of GHC.
   if impl(ghc >=10.1)
-    exposed-modules: Data.CFTA.GHC.Dependent
+    exposed-modules:
+      Data.CFTA.GHC.Dependent
+      Data.CFTA.GHC.Relations
   build-depends:
     base >=4.22 && <4.23,
     bytestring >=0.12 && <0.13,

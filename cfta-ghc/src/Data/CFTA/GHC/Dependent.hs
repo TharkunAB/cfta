@@ -29,6 +29,15 @@ The module builds only with the GHC 10.1 of the fork.
 -}
 module Data.CFTA.GHC.Dependent (
     plugin,
+
+    -- * The translation of GHC's types, for "Data.CFTA.GHC.Relations"
+    componentOf,
+    equationsOf,
+    branches,
+    reachableBy,
+    isDatatype,
+    nameOf,
+    functionName,
 ) where
 
 import Control.Applicative ((<|>))
@@ -1243,13 +1252,18 @@ types of their constructors, and the promoted constructors through their
 types.
 -}
 reachable :: [TyCon] -> [TyCon]
-reachable = go Set.empty
+reachable = reachableBy getOccString
+
+{- | 'reachable', with the given key for the type constructors that it
+takes once. 'reachable' takes one type constructor for each name.
+-}
+reachableBy :: (Ord k) => (TyCon -> k) -> [TyCon] -> [TyCon]
+reachableBy key = go Set.empty
   where
     go _ [] = []
     go seen (constructor : rest)
-        | nameOf' constructor `Set.member` seen = go seen rest
-        | otherwise = constructor : go (Set.insert (nameOf' constructor) seen) (next constructor <> rest)
-    nameOf' constructor = getOccString constructor
+        | key constructor `Set.member` seen = go seen rest
+        | otherwise = constructor : go (Set.insert (key constructor) seen) (next constructor <> rest)
     next constructor =
         [dataConTyCon dataCon | Just dataCon <- [isPromotedDataCon_maybe constructor]]
             <> concatMap
