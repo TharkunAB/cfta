@@ -33,6 +33,9 @@ module Data.CFTA.Gen.Dependent.Relation (
     countOfSize,
     sampleOfSize,
     shrinkDerivation,
+
+    -- * Backtracking generation
+    arbitraryDerivation,
 ) where
 
 import Control.Monad (foldM)
@@ -41,11 +44,12 @@ import Data.Functor.Identity (Identity (..))
 import qualified Data.Map.Lazy as LazyMap
 import Data.Map.Strict (Map)
 import qualified Data.Map.Strict as Map
+import Data.Maybe (fromMaybe)
 import Data.Set (Set)
 import qualified Data.Set as Set
 import Data.Text (Text)
 import qualified Data.Text as Text
-import Test.QuickCheck (Gen, choose)
+import Test.QuickCheck (Gen, choose, shuffle)
 
 import Data.CFTA.Gen.Dependent.Index
 
@@ -531,3 +535,122 @@ shrinkDerivation relations derivation =
   where
     descendants d = d : concatMap descendants (derivationPremises d)
     inputsOf d = withMode In (relationModes (relationOf relations (derivationRelation d))) (derivationIndices d)
+
+-- * Backtracking generation
+
+{- Note [Backtracking generation]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+The counts of a relation have a key for each tuple of inputs, and an input
+can grow with the derivation: the context of HasType gets a type at each
+lambda. So the counts, and the uniform samples, stop at moderate sizes.
+'arbitraryDerivation' draws a derivation of at most a size without counts,
+as the derived generators of QuickChick do. It tries the rules of the
+relation in a random order, gives each premise but the last a random part
+of the size and the last premise the rest, and goes on to the next rule when
+a premise has no derivation. The
+derivations are not uniform.
+
+The bindings can fix outputs of a premise before the premise runs, as the
+argument type a of TyApp fixes the type of HasType g e a. The generator then
+passes these outputs down as wanted outputs, with the variable "?" at the
+places that are not known yet (TArr ? b). A rule matches the output indices
+of its conclusion against the wanted outputs before it runs its premises:
+TyLam then binds the argument and the result type of a wanted function type,
+and its premises get them as wanted outputs in turn. An output that a rule
+computes with a call (instTy b t of TyTApp) is known only at the end, and
+then the wanted output only rejects the derivation.
+
+The fuel is the number of rules that one draw can try, so that a draw ends
+also when most rules fail.
+-}
+
+-- | The variable that marks the unknown places of a wanted output. See Note [Backtracking generation].
+unknown :: Index
+unknown = IVar "?"
+
+{- | A random derivation of a relation at some inputs, of at most the size,
+when the generator finds one within the fuel (the number of rules that it
+tries). The derivations are not uniform. See Note [Backtracking generation].
+-}
+arbitraryDerivation :: Equations -> Relations -> Int -> Name -> [Index] -> Int -> Gen (Maybe Derivation)
+arbitraryDerivation equations relations fuel relation inputs size = snd <$> draw fuel relation inputs Nothing size
+  where
+    draw fuel' name inputs' wanted budget = do
+        let definition = relationOf relations name
+            eligible = [rule | rule <- relationRules definition, length (rulePremises rule) < budget]
+        rules <- shuffle eligible
+        firstFound fuel' [\f -> attempt f name (relationModes definition) inputs' wanted budget rule | rule <- rules]
+    firstFound fuel' attempts = case attempts of
+        [] -> pure (fuel', Nothing)
+        next : rest
+            | fuel' <= 0 -> pure (fuel', Nothing)
+            | otherwise -> do
+                (left, found) <- next (fuel' - 1)
+                maybe (firstFound left rest) (\derivation -> pure (left, Just derivation)) found
+    attempt fuel' name modes inputs' wanted budget rule =
+        let conclusion = ruleConclusion rule
+            start = do
+                bindings <- matchAll equations Map.empty (withMode In modes conclusion) inputs'
+                maybe (Just bindings) (matchWanted bindings (withMode Out modes conclusion)) wanted
+         in case start of
+                Nothing -> pure (fuel', Nothing)
+                Just bindings -> do
+                    (left, result) <- premisesFrom fuel' bindings (rulePremises rule) (budget - 1)
+                    pure . (,) left $ do
+                        (final, premises) <- result
+                        outputs <- mapM (valueOf equations final) (withMode Out modes conclusion)
+                        if maybe True (and . zipWith fits outputs) wanted
+                            then Just (Derivation (ruleName rule) name (interleave modes inputs' outputs) premises)
+                            else Nothing
+    premisesFrom fuel' bindings premises budget = case premises of
+        [] -> pure (fuel', Just (bindings, []))
+        Premise name indices : rest -> do
+            let modes = relationModes (relationOf relations name)
+                outputs = withMode Out modes indices
+                wanted = map (partial bindings) outputs
+            case mapM (valueOf equations bindings) (withMode In modes indices) of
+                Nothing ->
+                    error
+                        ("Data.CFTA.Gen.Dependent.Relation: an input of a premise " <> Text.unpack name <> " is not known; see modeErrors")
+                Just inputs' -> do
+                    -- The last premise gets the rest of the size.
+                    share <- if null rest then pure budget else choose (1, budget - length rest)
+                    (left, found) <- draw fuel' name inputs' (if all (== unknown) wanted then Nothing else Just wanted) share
+                    case found >>= \derivation -> (,) derivation <$> matchAll equations bindings outputs (withMode Out modes (derivationIndices derivation)) of
+                        Nothing -> pure (left, Nothing)
+                        Just (derivation, bindings') -> do
+                            (left', more) <- premisesFrom left bindings' rest (budget - share)
+                            pure (left', fmap (fmap (derivation :)) more)
+    -- An index of a rule under the bindings, with "?" where it is not known.
+    partial bindings index = case index of
+        IVar name -> Map.findWithDefault unknown name bindings
+        ICon name arguments -> ICon name (map (partial bindings) arguments)
+        ICall _ _ -> fromMaybe unknown (valueOf equations bindings index)
+    matchWanted bindings patterns wanted = foldM (\current (pattern, want) -> matchPartial current pattern want) bindings (zip patterns wanted)
+    -- Match an index of a rule against a wanted output. A variable binds only to a known (ground) part.
+    matchPartial bindings pattern want
+        | want == unknown = Just bindings
+        | otherwise = case pattern of
+            IVar name -> case Map.lookup name bindings of
+                Just bound
+                    | fits bound want -> Just bindings
+                    | otherwise -> Nothing
+                Nothing
+                    | ground want -> Just (Map.insert name want bindings)
+                    | otherwise -> Just bindings
+            ICon name patterns
+                | ICon name' wants <- want
+                , name == name'
+                , length patterns == length wants ->
+                    matchWanted bindings patterns wants
+                | otherwise -> Nothing
+            ICall _ _
+                | Just value <- valueOf equations bindings pattern -> if fits value want then Just bindings else Nothing
+                | otherwise -> Just bindings
+    -- Whether a ground index term fits a wanted output.
+    fits value want
+        | want == unknown = True
+        | ICon name wants <- want
+        , ICon name' values <- value =
+            name == name' && length wants == length values && and (zipWith fits values wants)
+        | otherwise = value == want
