@@ -697,6 +697,8 @@ dependent-base (`c4bdeec`), the plugin at `b8e837a83` gets these numbers:
 | dependent-base `c6cc557`, `f818a0f112` | 385 | 374 | 321 | 1 |
 | PLFH `40b2b7f`, `e2901780fa` | 301 | 288 | 192 | 0 |
 | dependent-base `d0d9551`, `e2901780fa` | 414 | 402 | 339 | 0 |
+| PLFH `fea9f0a`, `f5bca44629` | 301 | 288 | 192 | 0 |
+| dependent-base `d0d9551`, `f5bca44629` | 414 | 402 | 339 | 0 |
 
 GHC reports no hole for 29 holes of PLFH: `Substitution.hs` and
 `Denotational.hs` of `c391b01` do not compile on `66f71ab0eb`, also without
@@ -799,6 +801,8 @@ Note [Equations of a type]), so `packListVec xs = _` and
 recursive call with the two hypotheses, and four audited axioms of
 `Data.Type.Ord.Dependent.Axioms` (`cmpNatFlip`, `cmpNatTrans`,
 `cmpSymbolFlip`, `cmpSymbolTrans`), whose proofs are `unsafeCoerce`.
+On `f5bca44629`, with the plugin at `c339bb42e`, each hole of both corpora
+gets the same fits as on `e2901780fa`.
 
 The 19 misses of PLFH on `1c3e15b3ed`:
 
