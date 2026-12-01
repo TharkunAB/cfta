@@ -1,6 +1,7 @@
 {- | Run the kernel of dependent-haskell-core on the derivations of its typing
-relations (the relations of "Kernel" in "Data.CFTA.Gen.Dependent.Relation").
-Each term becomes an Expr of the kernel at runtime. The kernel's checker
+relations. The first argument is a file with the rules and the equations of
+DHCore.Typing, as Data.CFTA.GHC.Relations writes them, and "Kernel" adds
+their modes. Each term becomes an Expr of the kernel at runtime. The kernel's checker
 must give it the generated type, and its evaluator runs it.
 
 With the empty signature, the program runs all the derivations up to a
@@ -18,6 +19,7 @@ import qualified Data.Map.Strict as Map
 import qualified Data.Text as Text
 import System.CPUTime (getCPUTime)
 import System.Environment (getArgs)
+import System.Exit (exitFailure)
 import System.IO (BufferMode (LineBuffering), hSetBuffering, stdout)
 import Test.QuickCheck (generate)
 import Text.Printf (printf)
@@ -28,17 +30,19 @@ import DHCore.Expr (Expr (..))
 import DHCore.Run (EvalResult (..), eval)
 import DHCore.Type (Ty (..))
 import DHCore.Typing (Decl (..), Sig)
-import Data.CFTA.Gen.Dependent.Index (Index (..))
+import Data.CFTA.Gen.Dependent.Index (Equations, Index (..), Name)
 import Data.CFTA.Gen.Dependent.Relation (
     Derivation (..),
+    Rule,
     arbitraryDerivation,
     countOfSize,
     countsUpTo,
     derivationsUpTo,
+    modeErrors,
     sampleOfSize,
  )
 import Data.Nat.Dependent (Nat (..))
-import Kernel (baseSignature, equations, nil, relations, zero)
+import Kernel (baseSignature, nil, withModes, zero)
 
 toNat :: Index -> Maybe Nat
 toNat (ICon name []) | name == Text.pack "Zero" = Just Zero
@@ -150,7 +154,13 @@ report label derivations =
 main :: IO ()
 main = do
     hSetBuffering stdout LineBuffering
-    [maxSizeText, rawSizeText, baseSizeText, sampleSizeText, samplesText, boundText, drawsText, fuelText] <- getArgs
+    [rulesFile, maxSizeText, rawSizeText, baseSizeText, sampleSizeText, samplesText, boundText, drawsText, fuelText] <-
+        getArgs
+    (rules, equations) <- read <$> readFile rulesFile :: IO (Map.Map Name [Rule], Equations)
+    let relations = withModes rules
+    case modeErrors relations of
+        [] -> pure ()
+        problems -> mapM_ (putStrLn . Text.unpack) problems >> exitFailure
     let maxSize = read maxSizeText
         rawSize = read rawSizeText
         baseSize = read baseSizeText
