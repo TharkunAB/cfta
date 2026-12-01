@@ -5,13 +5,15 @@
 # signature: all of them up to MAX_SIZE, and every raw expression up to
 # RAW_SIZE, to compare the number that the kernel accepts with the number of
 # derivations. With the signature of the kernel's tests: all of them up to
-# BASE_SIZE, and SAMPLES uniform samples of SAMPLE_SIZE. The kernel's checker
-# must give each term the generated type, and its evaluator runs the term.
+# BASE_SIZE, SAMPLES uniform samples of SAMPLE_SIZE, and DRAWS derivations
+# of at most size BOUND from the backtracking generator with FUEL. The
+# kernel's checker must give each term the generated type, and its evaluator
+# runs the term.
 #
 # Build cfta-generator with the fork first:
 #
 #   cabal build cfta-generator --project-file=cabal.project.dependent-haskell
-#   cfta-generator/examples/relations/bridge.sh MAX_SIZE RAW_SIZE BASE_SIZE SAMPLE_SIZE SAMPLES
+#   cfta-generator/examples/relations/bridge.sh MAX_SIZE RAW_SIZE BASE_SIZE SAMPLE_SIZE SAMPLES BOUND DRAWS FUEL
 #
 # PITA_STORE is the store directory of the build (default ~/.cabal/store),
 # DHCORE the checkout of dependent-haskell-core, and DEPENDENT_BASE the source

@@ -8,7 +8,8 @@ size, and every raw Expr up to a size (the size of its typing derivation, if
 it has one), to compare the number that the kernel accepts with the number
 of derivations. With the signature of the kernel's tests (Bool, Nat, and
 List), it runs all the derivations up to a size, and uniform samples of a
-larger size, of HasType and of Reducible (terms that take a step).
+larger size, of HasType and of Reducible (terms that take a step). Then it
+draws derivations of at most a larger size with the backtracking generator.
 -}
 module Main (main) where
 
@@ -28,7 +29,14 @@ import DHCore.Run (EvalResult (..), eval)
 import DHCore.Type (Ty (..))
 import DHCore.Typing (Decl (..), Sig)
 import Data.CFTA.Gen.Dependent.Index (Index (..))
-import Data.CFTA.Gen.Dependent.Relation (Derivation (..), countOfSize, countsUpTo, derivationsUpTo, sampleOfSize)
+import Data.CFTA.Gen.Dependent.Relation (
+    Derivation (..),
+    arbitraryDerivation,
+    countOfSize,
+    countsUpTo,
+    derivationsUpTo,
+    sampleOfSize,
+ )
 import Data.Nat.Dependent (Nat (..))
 import Kernel (baseSignature, equations, nil, relations, zero)
 
@@ -142,7 +150,7 @@ report label derivations =
 main :: IO ()
 main = do
     hSetBuffering stdout LineBuffering
-    [maxSizeText, rawSizeText, baseSizeText, sampleSizeText, samplesText] <- getArgs
+    [maxSizeText, rawSizeText, baseSizeText, sampleSizeText, samplesText, boundText, drawsText, fuelText] <- getArgs
     let maxSize = read maxSizeText
         rawSize = read rawSizeText
         baseSize = read baseSizeText
@@ -200,3 +208,27 @@ main = do
                 sampleSize
                 (countOfSize reducible sampleSize)
                 (seconds beforeReducible afterReducible)
+    let bound = read boundText
+        draws = read drawsText
+        fuel = read fuelText
+    forM_ ["HasType", "Reducible"] $ \relation -> do
+        beforeDraws <- getCPUTime
+        drawn <- replicateM draws (generate (arbitraryDerivation equations relations fuel (Text.pack relation) base bound))
+        let found = [d | Just d <- drawn]
+            sizes = map derivationSize found
+        report ("base signature, " <> relation <> " drawn by backtracking") [(0, d) | d <- found]
+        afterDraws <- getCPUTime
+        printf
+            "%s: %d of %d draws found a derivation of at most size %d (sizes %d to %d, mean %.1f): %.2f s of CPU time\n"
+            relation
+            (length found)
+            draws
+            bound
+            (if null sizes then 0 else minimum sizes)
+            (if null sizes then 0 else maximum sizes)
+            (if null sizes then 0 else fromIntegral (sum sizes) / fromIntegral (length sizes) :: Double)
+            (seconds beforeDraws afterDraws)
+
+-- | The number of rules in a derivation.
+derivationSize :: Derivation -> Int
+derivationSize derivation = 1 + sum (map derivationSize (derivationPremises derivation))
