@@ -5,6 +5,7 @@ import System.Exit (die)
 import Test.Hspec (hspec)
 
 import qualified Data.CFTA.AbstractionSpec
+import qualified Data.CFTA.EGraph.ProofSpec
 import qualified Data.CFTA.EGraphSpec
 import qualified Data.CFTA.Equality.ConstraintSpec
 import qualified Data.CFTA.Equality.FTASpec
@@ -24,6 +25,7 @@ import qualified Data.CFTA.Refinement.SimpleSpec
 import qualified Data.CFTA.Refinement.SubstitutionSpec
 import qualified Data.CFTA.Refinement.SyntaxSpec
 import qualified Data.CFTA.SimpleSpec
+import qualified Data.CFTA.SlottedEGraphSpec
 import qualified Data.CFTA.SymbolSpec
 import qualified Data.CFTA.TermSearchSpec
 import qualified Data.CFTA.TermSpec
@@ -39,6 +41,7 @@ main = do
         Data.CFTASpec.spec
         Data.CFTA.Internal.UnionFindSpec.spec
         Data.CFTA.EGraphSpec.spec
+        Data.CFTA.EGraph.ProofSpec.spec
         Data.CFTA.Equality.ConstraintSpec.spec
         Data.CFTA.Equality.FTASpec.spec
         Data.CFTA.EqualitySpec.spec
@@ -54,6 +57,7 @@ main = do
         Data.CFTA.Refinement.SyntaxSpec.spec
         Data.CFTA.SymbolSpec.spec
         Data.CFTA.SimpleSpec.spec
+        Data.CFTA.SlottedEGraphSpec.spec
         Data.CFTA.Refinement.SimpleSpec.spec
         Data.CFTA.Language.SourceSpec.spec
         Data.CFTA.LanguageSpec.spec
