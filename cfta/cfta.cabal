@@ -274,3 +274,16 @@ benchmark cross-layer-speed
     cfta,
     containers >=0.8 && <0.9,
     text >=2.1 && <2.2,
+
+benchmark egraph-proof-speed
+  import: warnings, extensions
+  type: exitcode-stdio-1.0
+  main-is: EGraphProofSpeed.hs
+  hs-source-dirs: benchmarks
+  ghc-options:
+    -O1
+    -rtsopts
+
+  build-depends:
+    base >=4.22 && <4.23,
+    cfta:egraph,
