@@ -18,7 +18,6 @@ import Data.Hashable (Hashable (..))
 import qualified Data.IntMap.Strict as IntMap
 import Data.List (compareLength, partition, (!?))
 import Data.Maybe (fromMaybe)
-import Data.Set (Set)
 import qualified Data.Set as Set
 import System.IO.Unsafe (unsafePerformIO)
 import Type.Reflection (Typeable)
@@ -29,6 +28,7 @@ import Data.CFTA.Internal.Tree (adjustAt)
 import Data.CFTA.Interned
 import Data.CFTA.Interned.Memo (
     TypeableMemoCache,
+    memo,
     memo2TypeableWith,
     newTypeableMemoCache,
  )
@@ -77,23 +77,26 @@ reducePartially' ::
     forall symbol.
     (Hashable symbol, Typeable symbol) =>
     EqConstraints -> Node symbol -> Node symbol
+reducePartially' _ EmptyNode = EmptyNode
+reducePartially' _ n@(InternedUnion _) = n
+reducePartially' _ (Rec _) = error "reducePartially: unexpected Rec"
 reducePartially' constraints node =
     memo2TypeableWith @symbol genericReducePartiallyCache go constraints node
   where
     go :: EqConstraints -> Node symbol -> Node symbol
-    go _ EmptyNode = EmptyNode
     go _ (Mu n) = Mu n
-    go _ n@(InternedUnion _) = n
-    go inheritedEcs n@(Node _) = modifyNode n $ \es ->
+    go inheritedEcs n = modifyNode n $ \es ->
         map
             (reduceChildren inheritedEcs . reduceEdgeIntersection inheritedEcs)
             es
-    go _ (Rec _) = error "reducePartially: unexpected Rec"
 
     reduceChildren :: EqConstraints -> Edge symbol -> Edge symbol
-    reduceChildren inheritedEcs e =
-        setChildren e $
-            reduceWithInheritedEcs (inheritedEcs `combineEqConstraints` equalities (edgeConstraint e)) (edgeChildren e)
+    reduceChildren inheritedEcs e
+        | EmptyNode `elem` children = e
+        | otherwise = setChildren e (reduceWithInheritedEcs combined children)
+      where
+        children = edgeChildren e
+        combined = inheritedEcs `combineEqConstraints` equalities (edgeConstraint e)
 
     -- Reduce children with inherited constraints.
     --
@@ -141,6 +144,7 @@ reducePartially' constraints node =
     -- random recursive inputs.
     reduceWithInheritedEcs :: EqConstraints -> [Node symbol] -> [Node symbol]
     reduceWithInheritedEcs EqContradiction children = map (const EmptyNode) children
+    reduceWithInheritedEcs EmptyConstraints children = map (reducePartially' EmptyConstraints) children
     reduceWithInheritedEcs inheritedEcs children = zipWith (\i -> reducePartially' (eqConstraintsDescend inheritedEcs i)) [0 ..] children
 {-# INLINEABLE reducePartially' #-}
 {-# SPECIALIZE reducePartially' :: EqConstraints -> Node Symbol -> Node Symbol #-}
@@ -156,15 +160,12 @@ reduceEdgeIntersection ::
     forall symbol.
     (Hashable symbol, Typeable symbol) =>
     EqConstraints -> Edge symbol -> Edge symbol
+reduceEdgeIntersection EmptyConstraints e | EmptyConstraints <- equalities (edgeConstraint e) = e
 reduceEdgeIntersection constraints edge =
     memo2TypeableWith @symbol genericReduceEdgeIntersectionCache go constraints edge
   where
     go :: EqConstraints -> Edge symbol -> Edge symbol
-    go ecs e =
-        mkEdge
-            (edgeSymbol e)
-            (reduceEqConstraints (equalities (edgeConstraint e)) ecs (edgeChildren e))
-            (edgeConstraint e)
+    go ecs e = setChildren e (reduceEqConstraints (equalities (edgeConstraint e)) ecs (edgeChildren e))
 {-# INLINEABLE reduceEdgeIntersection #-}
 {-# SPECIALIZE reduceEdgeIntersection :: EqConstraints -> Edge Symbol -> Edge Symbol #-}
 
@@ -222,7 +223,12 @@ reduceEqConstraints = go
           where
             paths = Set.toList (unPathEClass pec)
 
-        withNeededChildren = requireAll (Set.unions $ map unPathEClass eclasses) origNs
+        -- Only the full set of classes has a shared trie. A refused class
+        -- must not force a path into constrained recursion.
+        withNeededChildren = requireAll needed origNs
+        needed
+            | null refused = requiredPaths ecs
+            | otherwise = neededPaths eclasses
 
         intersectList :: [Node symbol] -> Node symbol
         intersectList [] = EmptyNode
@@ -230,17 +236,19 @@ reduceEqConstraints = go
 
         -- Narrow the node at each path of the class to the nodes at the other
         -- paths. The narrowing set is merged ('mergeAlternatives'): it can keep
-        -- more terms, never fewer. At a merged ordinary root, intersection
-        -- pairs each edge of the other side with at most one merged edge.
+        -- more terms, never fewer. Compute each narrowing set once.
         reduceEClass :: PathEClass -> [Node symbol] -> [Node symbol]
-        reduceEClass pec ns =
-            editAll
-                [ (p, intersect $ intersectList [mergeAlternatives (getPath other ns) | other <- Set.toAscList paths, other /= p])
-                | p <- Set.toAscList paths
-                ]
-                ns
+        reduceEClass pec ns = case Set.toAscList (unPathEClass pec) of
+            [p, q] -> editAll [(p, intersect (at q)), (q, intersect (at p))] ns
+            paths ->
+                let targets = [(p, at p) | p <- paths]
+                 in editAll
+                        [ (p, intersect $ intersectList [target | (other, target) <- targets, other /= p])
+                        | p <- paths
+                        ]
+                        ns
           where
-            paths = unPathEClass pec
+            at p = mergeAlternatives (getPath p ns)
 
     -- Whether a path meets a recursive node with constraints, at the end of
     -- the path or before it. A free recursive reference counts as such a
@@ -272,32 +280,40 @@ reduceEqConstraints = go
 -- | A trie of child positions that must exist. An empty map ends a required path.
 newtype Needed = Needed (IntMap.IntMap Needed)
 
+-- | Build the trie once for each set of equality constraints.
+requiredPaths :: EqConstraints -> Needed
+requiredPaths = memo (neededPaths . unsafeGetEclasses)
+{-# NOINLINE requiredPaths #-}
+
+-- | Combine the paths of all active classes. A longer path implies its prefixes.
+neededPaths :: [PathEClass] -> Needed
+neededPaths = foldr (\cls acc -> foldr insertNeeded acc (unPathEClass cls)) (Needed IntMap.empty)
+  where
+    insertNeeded EmptyPath needed = needed
+    insertNeeded (ConsPath (ChildIndex index) rest) (Needed children) =
+        Needed $ IntMap.alter (Just . insertNeeded rest . fromMaybe (Needed IntMap.empty)) index children
+
 {- | Restrict a child list to the terms that contain every path, in one
 traversal. This gives the same nodes as requiring the paths one at a time.
 -}
 requireAll ::
     forall symbol.
     (Hashable symbol, Typeable symbol) =>
-    Set Path -> [Node symbol] -> [Node symbol]
-requireAll paths = requireList (foldr insertNeeded (Needed IntMap.empty) paths)
+    Needed -> [Node symbol] -> [Node symbol]
+requireAll (Needed children) ns = IntMap.foldrWithKey requireChild ns children
   where
-    insertNeeded EmptyPath needed = needed
-    insertNeeded (ConsPath (ChildIndex index) rest) (Needed children) =
-        Needed $ IntMap.alter (Just . insertNeeded rest . fromMaybe (Needed IntMap.empty)) index children
-
-    requireList :: Needed -> [Node symbol] -> [Node symbol]
-    requireList (Needed children) ns = IntMap.foldrWithKey (\index needed -> adjustAt (ChildIndex index) (requireNode needed)) ns children
+    requireChild _ (Needed below) | IntMap.null below = id
+    requireChild index needed = adjustAt (ChildIndex index) (requireNode needed)
 
     requireNode :: Needed -> Node symbol -> Node symbol
-    requireNode (Needed children) n | IntMap.null children = n
     requireNode _ EmptyNode = EmptyNode
     requireNode needed n@(Mu _) = requireNode needed (Node $ nodeEdges n)
     requireNode needed n@(InternedUnion _) = requireNode needed (Node $ nodeEdges n)
-    requireNode needed@(Needed children) (Node es) =
-        Node
-            [ setChildren e (requireList needed (edgeChildren e))
+    requireNode needed@(Needed below) n@(Node _) =
+        modifyNode n $ \es ->
+            [ setChildren e (requireAll needed (edgeChildren e))
             | e <- es
-            , compareLength (edgeChildren e) (fst (IntMap.findMax children)) == GT
+            , compareLength (edgeChildren e) (fst (IntMap.findMax below)) == GT
             ]
     requireNode _ (Rec _) = error "requireAll: unexpected Rec"
 
@@ -329,7 +345,7 @@ editAll edits = editList (foldr (uncurry insertEdit) (EditBelow IntMap.empty) ed
     editNode _ EmptyNode = EmptyNode
     editNode below n@(Mu _) = editNode below (Node $ nodeEdges n)
     editNode below n@(InternedUnion _) = editNode below (Node $ nodeEdges n)
-    editNode below (Node es) = Node (map (\e -> setChildren e (editList below (edgeChildren e))) es)
+    editNode below n@(Node _) = modifyNode n $ map (\e -> setChildren e (editList below (edgeChildren e)))
     editNode _ (Rec _) = error "editAll: unexpected Rec"
 
 {- | Keep exactly the terms in a node that match a template.
