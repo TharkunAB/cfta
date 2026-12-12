@@ -394,6 +394,7 @@ setChildren ::
     (Hashable symbol, Typeable symbol) =>
     Edge symbol -> [Node symbol] -> Edge symbol
 setChildren e ns
+    | ns == edgeChildren e = e
     | length ns == length (edgeChildren e) = internEdge $ UninternedEdge (edgeSymbol e) ns (edgeConstraint e)
     | otherwise = mkEdge (edgeSymbol e) ns (edgeConstraint e)
 
@@ -590,6 +591,7 @@ pattern Node es <- (InternedNode (internedNodeEdges -> es))
 mkNode :: (Typeable symbol) => [Edge symbol] -> Node symbol
 mkNode es = case removeEmptyEdges es of
     [] -> EmptyNode
+    [e] -> internNode $ UninternedNode [e]
     es' -> internNode $ UninternedNode $ Set.toList $ Set.fromList es'
 
 {- | Retain every operand of an open union until its references are bound.

@@ -263,7 +263,7 @@ order is still the order of the classes, so the order of edges does not
 depend on the order in which the process interned their constraints.
 -}
 data EqConstraints
-    = InternedEqConstraints {-# UNPACK #-} !Int [PathEClass]
+    = InternedEqConstraints {-# UNPACK #-} !Int [PathEClass] [PathEClass]
     | -- | The classes forced a path to equal one of its strict subpaths.
       EqContradiction
 
@@ -271,7 +271,7 @@ data EqConstraints
 'mkEqConstraints'; the pattern itself does not sort.
 -}
 pattern EqConstraints :: [PathEClass] -> EqConstraints
-pattern EqConstraints eclasses <- InternedEqConstraints _ eclasses
+pattern EqConstraints eclasses <- InternedEqConstraints _ eclasses _
   where
     EqConstraints eclasses = internEqConstraints eclasses
 
@@ -281,17 +281,20 @@ eqConstraintsCache :: Cache [PathEClass] EqConstraints
 eqConstraintsCache = unsafePerformIO (newIdSupply >>= freshCacheWith)
 {-# NOINLINE eqConstraintsCache #-}
 
--- | The one value of a set of classes.
+{- | Share the propagation order across all edges with these classes.
+Keep it lazy because some callers only compare or descend constraints.
+-}
 internEqConstraints :: [PathEClass] -> EqConstraints
-internEqConstraints = intern eqConstraintsCache InternedEqConstraints
+internEqConstraints = intern eqConstraintsCache $ \identity classes ->
+    InternedEqConstraints identity classes (sortBy completedSubsumptionOrdering classes)
 
 instance Eq EqConstraints where
-    InternedEqConstraints left _ == InternedEqConstraints right _ = left == right
+    InternedEqConstraints left _ _ == InternedEqConstraints right _ _ = left == right
     EqContradiction == EqContradiction = True
     _ == _ = False
 
 instance Ord EqConstraints where
-    compare (InternedEqConstraints left leftClasses) (InternedEqConstraints right rightClasses)
+    compare (InternedEqConstraints left leftClasses _) (InternedEqConstraints right rightClasses _)
         | left == right = EQ
         | otherwise = compare leftClasses rightClasses
     compare InternedEqConstraints{} EqContradiction = LT
@@ -303,7 +306,7 @@ instance Show EqConstraints where
     showsPrec _ EqContradiction = showString "EqContradiction"
 
 instance Hashable EqConstraints where
-    hashWithSalt salt (InternedEqConstraints identity _) =
+    hashWithSalt salt (InternedEqConstraints identity _ _) =
         salt `hashWithSalt` (0 :: Int) `hashWithSalt` identity
     hashWithSalt salt EqContradiction =
         salt `hashWithSalt` (1 :: Int)
@@ -488,7 +491,7 @@ eqConstraintsDescendMemo = memo2 descend
 -- | Equality classes sorted for constraint propagation, if not contradictory.
 subsumptionOrderedEclasses :: EqConstraints -> Maybe [PathEClass]
 subsumptionOrderedEclasses EqContradiction = Nothing
-subsumptionOrderedEclasses (EqConstraints pecs) = Just $ sortBy completedSubsumptionOrdering pecs
+subsumptionOrderedEclasses (InternedEqConstraints _ _ ordered) = Just ordered
 
 {- | Equality classes sorted for constraint propagation.
 
@@ -496,5 +499,5 @@ Fails on 'EqContradiction': reduction only reaches this after checking that the
 combined constraints are satisfiable.
 -}
 unsafeSubsumptionOrderedEclasses :: EqConstraints -> [PathEClass]
-unsafeSubsumptionOrderedEclasses (EqConstraints pecs) = sortBy completedSubsumptionOrdering pecs
+unsafeSubsumptionOrderedEclasses (InternedEqConstraints _ _ ordered) = ordered
 unsafeSubsumptionOrderedEclasses EqContradiction = error "unsafeSubsumptionOrderedEclasses: unexpected EqContradiction"

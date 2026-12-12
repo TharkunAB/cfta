@@ -94,8 +94,8 @@ mapNodesStep ::
     Node symbol ->
     Node symbol
 mapNodesStep _ _ EmptyNode = EmptyNode
-mapNodesStep recurse f (Node es) =
-    f $ Node $ map (\edge -> setChildren edge (map recurse (edgeChildren edge))) es
+mapNodesStep recurse f n@(Node _) =
+    f $ modifyNode n $ map (\edge -> setChildren edge (map recurse (edgeChildren edge)))
 mapNodesStep recurse f (Mu body) = f $ Mu (recurse . body)
 mapNodesStep recurse f (InternedUnion alternatives) = f $ createUnion $ map recurse $ internedUnionMembers alternatives
 mapNodesStep _ f (Rec recId) = f $ Rec recId
@@ -347,14 +347,7 @@ dropRedundantEdges origEs = concatMap reduceCluster clusters
     reduceCluster :: [Edge symbol] -> [Edge symbol]
     reduceCluster [] = []
     reduceCluster (e : es) = case ruleOut e es of
-        -- Optimization: If e' > e, likely to be greater than other things;
-        -- move it to front and rule out more edges next iteration.
-        --
-        -- No noticeable difference in overall wall clock time (7/2/21),
-        -- but a few % reduction in calls to intersectEdgeSameSymbol. That
-        -- measurement came from the ECTA engine. On the CFTA engine, without
-        -- the move, the instruction counts of micro-bench and of the generator
-        -- benchmark cells change by less than 0.001%.
+        -- Compare the wider edge with the rest of the group first.
         (Just e', es') -> reduceCluster (e' : es')
         (Nothing, es') -> e : reduceCluster es'
 
@@ -363,11 +356,25 @@ dropRedundantEdges origEs = concatMap reduceCluster clusters
         Edge symbol -> [Edge symbol] -> (Maybe (Edge symbol), [Edge symbol])
     ruleOut _ [] = (Nothing, [])
     ruleOut e (x : xs)
-        | common == x = ruleOut e xs
-        | common == e = (Just x, xs)
+        | covers e x = ruleOut e xs
+        | covers x e = (Just x, xs)
         | otherwise = let (res, notRuledOut) = ruleOut e xs in (res, x : notRuledOut)
       where
-        common = intersectEdgeSameSymbol e x
+        -- The intersection equals the narrower edge exactly when its
+        -- constraint and all its children stay unchanged. Stop at the
+        -- first difference without interning the intersection edge.
+        -- See Note [Intersection and the Lean formalization].
+        common = conjoinConstraints (edgeConstraint e) (edgeConstraint x)
+        covers wide narrow =
+            length (edgeChildren wide) == length (edgeChildren narrow)
+                && common == edgeConstraint narrow
+                && coversChildren (edgeChildren wide) (edgeChildren narrow)
+
+    -- Check for unchanged children in the intersection of two live edges.
+    coversChildren :: [Node symbol] -> [Node symbol] -> Bool
+    coversChildren [] [] = True
+    coversChildren (a : as) (b : bs) = intersect a b == b && coversChildren as bs
+    coversChildren _ _ = False
 
 -- | Intersect two edges when they have the same symbol.
 {-# INLINEABLE intersectEdge #-}
@@ -377,30 +384,7 @@ intersectEdge ::
 intersectEdge e1 e2
     | edgeSymbol e1 /= edgeSymbol e2 = Nothing
     | length (edgeChildren e1) /= length (edgeChildren e2) = Nothing
-    | otherwise = Just $ intersectEdgeSameSymbol e1 e2
-
--- | Tables for intersection of edges with the same symbol.
-genericIntersectEdgeSameSymbolCache :: TypeableMemoCache
-genericIntersectEdgeSameSymbolCache = unsafePerformIO newTypeableMemoCache
-{-# NOINLINE genericIntersectEdgeSameSymbolCache #-}
-
--- | Intersect edges with equal symbols and reject unequal arities.
-intersectEdgeSameSymbol ::
-    forall symbol.
-    (Hashable symbol, Typeable symbol) =>
-    Edge symbol -> Edge symbol -> Edge symbol
-intersectEdgeSameSymbol left right =
-    memo2TypeableWith @symbol genericIntersectEdgeSameSymbolCache go left right
-  where
-    go e1 e2
-        | e2 < e1 = intersectEdgeSameSymbol e2 e1
-        | length (edgeChildren e1) /= length (edgeChildren e2) = emptyEdge (edgeSymbol e1)
-        | otherwise =
-            mkEdge
-                (edgeSymbol e1)
-                (zipWith intersect (edgeChildren e1) (edgeChildren e2))
-                (edgeConstraint e1 `conjoinConstraints` edgeConstraint e2)
-{-# INLINEABLE intersectEdgeSameSymbol #-}
+    | otherwise = Just $ intersectOpenEdge (emptyIntersectionDom, e1, e2)
 
 -- | Intersection of two automata.
 intersect ::
@@ -410,6 +394,30 @@ intersect l r = intersectOpen (emptyIntersectionDom, l, r)
 {-# INLINEABLE intersect #-}
 
 -- Intersection internals
+
+{- Note [Intersection and the Lean formalization]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+The Lean proofs on the formalize branch describe the earlier worker.
+SymbolicHashJoin.hashJoin_exact specifies reverse input order within
+each right bucket. With one left row, we prepend each match to keep
+that order without building a table.
+
+The proofs of the exact cache and allocation steps do not cover three
+shortcuts in this implementation.
+
+SourceRecursiveIntersectionNative looks up the original request.
+We handle trivial cases and order the operands before lookup.
+Closed pairs share one entry across domains.
+
+The Mu branch of SourceRecursiveIntersectionKernel extends the domain.
+A closed finite node can intersect a closed Mu directly after one
+unfolding when the body is an ordinary node. Each child call then
+consumes one level of the finite operand.
+
+RedundantEdges.ruleOut compares the intersection edge with each input.
+For live edges of equal arity, we compare the constraint and children
+directly. This avoids interning the intersection edge.
+-}
 
 {- | Intersection domain
 
@@ -469,39 +477,39 @@ genericIntersectOpenCache = unsafePerformIO newFlatMemoCache
 
 {- | Intersect two nodes under the same recursive environment.
 
-A node without a memo key is a placeholder. The intersection does not
-memoize a pair with a placeholder.
+Order the pair before the lookup. Closed nodes need no bindings, so all
+domains can share their result. A placeholder has no memo key.
+See Note [Intersection and the Lean formalization].
 -}
 intersectOpen ::
     forall symbol.
     (Hashable symbol, Typeable symbol) =>
     (IntersectionDom symbol, Node symbol, Node symbol) -> Node symbol
 {-# INLINEABLE intersectOpen #-}
-intersectOpen (domain, left, right) =
-    case (nodeMemoKey left, nodeMemoKey right) of
-        (Just leftKey, Just rightKey) ->
-            memoFlatTypeableWith @symbol genericIntersectOpenCache (idIdent domain) leftKey rightKey (onNode domain left right)
-        _ -> onNode domain left right
+intersectOpen (_, EmptyNode, _) = EmptyNode
+intersectOpen (_, _, EmptyNode) = EmptyNode
+intersectOpen (dom, l, r)
+    | l == r, Set.null (freeVars l) = l
+    | l > r = intersectOpen (dom, r, l)
+    | idIdent dom /= 0, Set.null (freeVars l), Set.null (freeVars r) = l `intersect` r
+    | Just leftKey <- nodeMemoKey l
+    , Just rightKey <- nodeMemoKey r =
+        memoFlatTypeableWith @symbol genericIntersectOpenCache (idIdent dom) leftKey rightKey onNode
+    | otherwise = onNode
   where
-    onNode ::
-        IntersectionDom symbol -> Node symbol -> Node symbol -> Node symbol
-    onNode !dom l r =
+    onNode :: Node symbol
+    onNode =
         case (l, r) of
-            -- Rule out empty cases first
-            -- This justifies the use of nodeIdentity (@i@, @j@) for the other cases
-            (EmptyNode, _) -> EmptyNode
-            (_, EmptyNode) -> EmptyNode
-            -- For closed terms, improve memoization performance by using the empty environment
-            _ | Set.null (freeVars l), Set.null (freeVars r), not (IntMap.null (idFree dom)) -> l `intersect` r
-            -- Special case for self-intersection (equality check is cheap of course: just uses the interned 'NodeId')
-            _ | l == r, Set.null (freeVars l) -> l
-            -- Always intersect nodes in the same order. This is important for two reasons:
-            --
-            -- 1. It will increase the probability of a cache hit (i.e., improve memoization)
-            -- 2. It will increase the probability of being able to use 'idRecInt'
-            _ | l > r -> intersectOpen (dom, r, l)
             -- If we have seen this exact problem before, refer to enclosing Mu.
             _ | Set.member (IntersectId i j) (idRecInt dom) -> Rec (RecIntersect (IntersectId i j))
+            -- The finite side loses one level on every step. An ordinary
+            -- body ensures that unfolding the binder exposes that step.
+            (InternedNode _, InternedMu mu)
+                | numNestedMu l == 0
+                , Set.null (freeVars l)
+                , Set.null (freeVars r)
+                , InternedNode _ <- internedMuBody mu ->
+                    l `intersect` unfoldOuterRec r
             -- When encountering a 'Mu', extend the domain appropriately.
             (InternedMu l', InternedMu r') -> maybeMu $ intersectOpen (extendEnv [(i, l), (j, r)], internedMuBody l', internedMuBody r')
             (InternedMu l', _) -> maybeMu $ intersectOpen (extendEnv [(i, l)], internedMuBody l', r)
@@ -555,19 +563,29 @@ genericIntersectOpenEdgeCache :: FlatMemoCache
 genericIntersectOpenEdgeCache = unsafePerformIO newFlatMemoCache
 {-# NOINLINE genericIntersectOpenEdgeCache #-}
 
--- | Intersect two edges under the same recursive environment.
+{- | Intersect two edges under the same recursive environment.
+See Note [Intersection and the Lean formalization].
+-}
 intersectOpenEdge ::
     forall symbol.
     (Hashable symbol, Typeable symbol) =>
     (IntersectionDom symbol, Edge symbol, Edge symbol) -> Edge symbol
 {-# INLINEABLE intersectOpenEdge #-}
-intersectOpenEdge (domain, left, right) =
-    memoFlatTypeableWith @symbol
-        genericIntersectOpenEdgeCache
-        (idIdent domain)
-        (coerce (edgeId left))
-        (coerce (edgeId right))
-        (onEdge domain left right)
+intersectOpenEdge (domain, left, right)
+    | left > right = intersectOpenEdge (domain, right, left)
+    -- An open edge can require substitution even in a self-intersection.
+    | left == right
+    , idIdent domain == 0
+    , edgeConstraint left == noConstraint
+    , all (Set.null . freeVars) (edgeChildren left) =
+        left
+    | otherwise =
+        memoFlatTypeableWith @symbol
+            genericIntersectOpenEdgeCache
+            (idIdent domain)
+            (coerce (edgeId left))
+            (coerce (edgeId right))
+            (onEdge domain left right)
   where
     onEdge ::
         IntersectionDom symbol -> Edge symbol -> Edge symbol -> Edge symbol
@@ -713,6 +731,7 @@ accepted term.
 -}
 {-# INLINEABLE union #-}
 union :: (Hashable symbol, Typeable symbol) => [Node symbol] -> Node symbol
+union (node@(InternedNode _) : rest) | all (== node) rest = node
 union nodes
     | all hasEdges nodes = Node (concatMap nodeEdges nodes)
     | otherwise = createUnion (Node (concatMap nodeEdges ready) : deferred)
@@ -756,7 +775,11 @@ withoutRedundantEdges node = memoTypeableWith @symbol genericWithoutRedundantEdg
   where
     go = mapNodesStep withoutRedundantEdges dropReds
       where
-        dropReds n@(Node es) | Set.null (freeVars n) = Node (dropRedundantEdges es)
+        dropReds n@(Node [_]) = n
+        dropReds n@(Node es)
+            | Set.null (freeVars n) =
+                let kept = dropRedundantEdges es
+                 in if length kept == length es then n else Node kept
         dropReds n@(InternedMu mu)
             | Set.null (freeVars n)
             , InternedNode body <- internedMuBody mu =
@@ -801,14 +824,26 @@ clusterByHash key ls =
 
 As for 'clusterByHash', the table is keyed by the key itself, so the combining
 function sees exactly the pairs whose keys are equal however the key hashes.
+See Note [Intersection and the Lean formalization].
 -}
 hashJoin :: (Hashable k) => (a -> k) -> (a -> a -> b) -> [a] -> [a] -> [b]
+hashJoin key j l1 [y] = [j x y | x <- l1, key x == key y]
+hashJoin key j [x] l2 = foldl' step [] l2
+  where
+    step matches y
+        | key x == key y = j x y : matches
+        | otherwise = matches
 hashJoin key j l1 l2 =
     [j x y | x <- l1, y <- HashMap.findWithDefault [] (key x) right]
   where
     right = HashMap.fromListWith (++) [(key x, [x]) | x <- l2]
 
 -- Paths into graphs
+
+-- | Share projections of a node without changing where 'union' unfolds a binder.
+getPathCache :: TypeableMemoCache
+getPathCache = unsafePerformIO newTypeableMemoCache
+{-# NOINLINE getPathCache #-}
 
 instance (Hashable symbol, Typeable symbol) => Pathable (Node symbol) (Node symbol) where
     type Emptyable (Node symbol) = Node symbol
@@ -817,7 +852,12 @@ instance (Hashable symbol, Typeable symbol) => Pathable (Node symbol) (Node symb
     getPath EmptyPath n = n
     getPath p n@(Mu _) = getPath p (Node $ nodeEdges n)
     getPath p n@(InternedUnion _) = getPath p (Node $ nodeEdges n)
-    getPath (ConsPath (ChildIndex p) ps) (Node es) = union (mapMaybe (\e -> getPath ps <$> edgeChildren e !? p) es)
+    getPath p n@(Node _) =
+        memo2TypeableWith @symbol getPathCache project p n
+      where
+        project EmptyPath node = node
+        project (ConsPath (ChildIndex index) rest) node =
+            union (mapMaybe (\e -> getPath rest <$> edgeChildren e !? index) (nodeEdges node))
     getPath p _ = error $ "getPath: unexpected path " <> show p <> " for unresolved node"
 
     getAllAtPath _ EmptyNode = []
@@ -831,7 +871,7 @@ instance (Hashable symbol, Typeable symbol) => Pathable (Node symbol) (Node symb
     modifyAtPath _ _ EmptyNode = EmptyNode
     modifyAtPath f p n@(Mu _) = modifyAtPath f p (Node $ nodeEdges n)
     modifyAtPath f p n@(InternedUnion _) = modifyAtPath f p (Node $ nodeEdges n)
-    modifyAtPath f (ConsPath p ps) (Node es) = Node (map goEdge es)
+    modifyAtPath f (ConsPath p ps) n@(Node _) = modifyNode n (map goEdge)
       where
         goEdge e = setChildren e (adjustAt p (modifyAtPath f ps) (edgeChildren e))
     modifyAtPath _ p _ = error $ "modifyAtPath: unexpected path " <> show p <> " for unresolved node"
@@ -863,20 +903,30 @@ pathsMatching f n@(InternedNode node) = concatMap pathsMatchingEdge (internedNod
     pathsMatchingEdge e = concat $ zipWith (\i x -> map (ConsPath i) $ pathsMatching f x) [0 ..] (edgeChildren e)
 pathsMatching _ (Rec _) = error "pathsMatching: unexpected Rec"
 
+-- | Share restrictions of the same node by the same path.
+requirePathCache :: TypeableMemoCache
+requirePathCache = unsafePerformIO newTypeableMemoCache
+{-# NOINLINE requirePathCache #-}
+
 -- | Restrict a graph to the terms that contain the given path.
 requirePath ::
+    forall symbol.
     (Hashable symbol, Typeable symbol) => Path -> Node symbol -> Node symbol
 requirePath EmptyPath n = n
 requirePath _ EmptyNode = EmptyNode
 requirePath p n@(Mu _) = requirePath p (Node $ nodeEdges n)
 requirePath p n@(InternedUnion _) = requirePath p (Node $ nodeEdges n)
-requirePath p@(ConsPath (ChildIndex index) _) (Node es) =
-    Node
-        [ setChildren e (requirePathList p (edgeChildren e))
-        | index >= 0
-        , e <- es
-        , compareLength (edgeChildren e) index == GT
-        ]
+requirePath p n@(Node _) =
+    memo2TypeableWith @symbol requirePathCache require p n
+  where
+    require EmptyPath node = node
+    require path@(ConsPath (ChildIndex index) _) node =
+        modifyNode node $ \es ->
+            [ setChildren e (requirePathList path (edgeChildren e))
+            | index >= 0
+            , e <- es
+            , compareLength (edgeChildren e) index == GT
+            ]
 requirePath _ (Rec _) = error "requirePath: unexpected Rec"
 
 -- | Variant of 'requirePath' for a child list.

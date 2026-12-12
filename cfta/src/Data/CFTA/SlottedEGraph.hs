@@ -106,9 +106,9 @@ import qualified Data.HashSet as HashSet
 import Data.Hashable (Hashable (..))
 import qualified Data.IntMap.Strict as IntMap
 import qualified Data.IntSet as IntSet
-import Data.List (minimumBy, sortOn)
+import Data.List (sortOn)
 import qualified Data.Map.Strict as Map
-import Data.Maybe (fromMaybe)
+import Data.Maybe (fromMaybe, maybeToList)
 import qualified Data.Set as Set
 
 import qualified Data.CFTA.EGraph as EG
@@ -474,7 +474,7 @@ findApplied g = orbitCanon . chase
             let kept = scSlots sc
                 m0 = restrictSM kept m
                 candidates = [composeSM m0 perm | perm <- groupElems (scGroup sc)]
-             in AppliedId c (minimumBy compare candidates)
+             in AppliedId c (minimum candidates)
 
 -- | Test whether two 'AppliedId's denote the same e-class under the same slot instantiation (up to symmetries).
 equivalentApplied :: SlottedEGraph s f -> AppliedId -> AppliedId -> Bool
@@ -877,7 +877,7 @@ ematchSlotted g pat =
             bFresh = Slot nextBind
          in concat
                 [ do
-                    m1 <- maybe [] (: []) (bindSlot bname bFresh m)
+                    m1 <- maybeToList (bindSlot bname bFresh m)
                     m2 <- goList outerPats instOuter (nextBind + 1) m1
                     go bodyPat instBody (nextBind + 1) m2
                 | SBind f' b outer body <- nodes
