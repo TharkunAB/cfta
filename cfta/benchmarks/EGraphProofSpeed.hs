@@ -186,7 +186,7 @@ main :: IO ()
 main = do
     let lims = Limits 10 8000 1000
         v s salt = varT (s ++ show salt)
-    putStrLn "=== Data.CFTA.EGraph vs Data.CFTA.EGraph.Proof overhead (un-floated, -O1) ==="
+    putStrLn "=== Data.CFTA.EGraph vs Data.CFTA.EGraph.Proof overhead (un-floated) ==="
     benchPair "ac-3vars" 500 lims fastAcRules proofAcRules $ \k ->
         (addT (v "a" k) (addT (v "b" k) (v "c" k)), addT (addT (v "c" k) (v "a" k)) (v "b" k))
     benchPair "ac-4vars" 150 lims fastAcRules proofAcRules $ \k ->
