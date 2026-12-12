@@ -9,6 +9,7 @@ module Data.CFTA.Interned.Type (
     Edge (.., Edge),
     UninternedEdge (..),
     mkEdge,
+    checkedEdge,
     mkNode,
     emptyEdge,
     edgeChildren,
@@ -572,9 +573,19 @@ edge without checking them.
 mkEdge ::
     (Hashable symbol, Typeable symbol) =>
     symbol -> [Node symbol] -> Constraint -> Edge symbol
-mkEdge s ns ecs
-    | contradictory ecs || not (fitsArity (Arity (length ns)) (equalities ecs)) = emptyEdge s
-    | otherwise = internEdge $ UninternedEdge s ns ecs
+mkEdge s ns ecs = fromMaybe (emptyEdge s) (checkedEdge s ns ecs)
+
+{- | Check the constraint and arity before interning the edge. The 'Just'
+payload stays lazy. Intersection can inspect the children first and discard
+the edge if one child is empty.
+-}
+{-# INLINEABLE checkedEdge #-}
+checkedEdge ::
+    (Hashable symbol, Typeable symbol) =>
+    symbol -> [Node symbol] -> Constraint -> Maybe (Edge symbol)
+checkedEdge s ns ecs
+    | contradictory ecs || not (fitsArity (Arity (length ns)) (equalities ecs)) = Nothing
+    | otherwise = Just $ internEdge $ UninternedEdge s ns ecs
 
 -- Node constructors
 

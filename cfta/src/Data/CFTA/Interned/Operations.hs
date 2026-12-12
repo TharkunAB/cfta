@@ -39,7 +39,7 @@ import Data.IntSet (IntSet)
 import qualified Data.IntSet as IntSet
 import Data.List (compareLength, partition, transpose, (!?))
 import qualified Data.Map.Strict as Map
-import Data.Maybe (fromMaybe, mapMaybe)
+import Data.Maybe (catMaybes, fromMaybe, mapMaybe)
 import Data.Monoid (Sum (..))
 import Data.Set (Set)
 import qualified Data.Set as Set
@@ -384,7 +384,14 @@ intersectEdge ::
 intersectEdge e1 e2
     | edgeSymbol e1 /= edgeSymbol e2 = Nothing
     | length (edgeChildren e1) /= length (edgeChildren e2) = Nothing
-    | otherwise = Just $ intersectOpenEdge (emptyIntersectionDom, e1, e2)
+    | otherwise = Just $ fromMaybe full (intersectOpenEdge (emptyIntersectionDom, e1, e2))
+  where
+    -- A caller can inspect the children of an empty edge.
+    full =
+        mkEdge
+            (edgeSymbol e1)
+            (zipWith intersect (edgeChildren e1) (edgeChildren e2))
+            (edgeConstraint e1 `conjoinConstraints` edgeConstraint e2)
 
 -- | Intersection of two automata.
 intersect ::
@@ -402,7 +409,7 @@ SymbolicHashJoin.hashJoin_exact specifies reverse input order within
 each right bucket. With one left row, we prepend each match to keep
 that order without building a table.
 
-The proofs of the exact cache and allocation steps do not cover three
+The proofs of the exact cache and allocation steps do not cover four
 shortcuts in this implementation.
 
 SourceRecursiveIntersectionNative looks up the original request.
@@ -413,6 +420,11 @@ The Mu branch of SourceRecursiveIntersectionKernel extends the domain.
 A closed finite node can intersect a closed Mu directly after one
 unfolding when the body is an ordinary node. Each child call then
 consumes one level of the finite operand.
+
+During node intersection, mkNode removes all edges with an empty child.
+Stop at the first empty child and cache Nothing. This can skip later
+intersections and their allocations. The public intersectEdge function
+still constructs the full edge when a caller requests it.
 
 RedundantEdges.ruleOut compares the intersection edge with each input.
 For live edges of equal arity, we compare the constraint and children
@@ -522,8 +534,9 @@ intersectOpen (dom, l, r)
             (_, Rec r') -> intersectOpen (dom, l, findFreeVar r')
             -- Finally, the real intersection work happens here
             (InternedNode l', InternedNode r') ->
-                Node $
-                    hashJoin
+                Node
+                    $ catMaybes
+                    $ hashJoin
                         edgeSymbol
                         (\e e' -> intersectOpenEdge (dom, e, e'))
                         (internedNodeEdges l')
@@ -564,12 +577,13 @@ genericIntersectOpenEdgeCache = unsafePerformIO newFlatMemoCache
 {-# NOINLINE genericIntersectOpenEdgeCache #-}
 
 {- | Intersect two edges under the same recursive environment.
+'Nothing' means that 'mkNode' would discard the result.
 See Note [Intersection and the Lean formalization].
 -}
 intersectOpenEdge ::
     forall symbol.
     (Hashable symbol, Typeable symbol) =>
-    (IntersectionDom symbol, Edge symbol, Edge symbol) -> Edge symbol
+    (IntersectionDom symbol, Edge symbol, Edge symbol) -> Maybe (Edge symbol)
 {-# INLINEABLE intersectOpenEdge #-}
 intersectOpenEdge (domain, left, right)
     | left > right = intersectOpenEdge (domain, right, left)
@@ -578,7 +592,7 @@ intersectOpenEdge (domain, left, right)
     , idIdent domain == 0
     , edgeConstraint left == noConstraint
     , all (Set.null . freeVars) (edgeChildren left) =
-        left
+        Just left
     | otherwise =
         memoFlatTypeableWith @symbol
             genericIntersectOpenEdgeCache
@@ -588,13 +602,15 @@ intersectOpenEdge (domain, left, right)
             (onEdge domain left right)
   where
     onEdge ::
-        IntersectionDom symbol -> Edge symbol -> Edge symbol -> Edge symbol
-    onEdge _ l r | length (edgeChildren l) /= length (edgeChildren r) = emptyEdge (edgeSymbol l)
-    onEdge !dom l r =
-        mkEdge
-            (edgeSymbol l)
-            (zipWith (\a b -> intersectOpen (dom, a, b)) (edgeChildren l) (edgeChildren r))
-            (edgeConstraint l `conjoinConstraints` edgeConstraint r)
+        IntersectionDom symbol -> Edge symbol -> Edge symbol -> Maybe (Edge symbol)
+    onEdge !dom l r
+        | length (edgeChildren l) /= length (edgeChildren r) = Nothing
+        | otherwise = do
+            edge <- checkedEdge (edgeSymbol l) children common
+            if EmptyNode `elem` children then Nothing else Just edge
+      where
+        common = edgeConstraint l `conjoinConstraints` edgeConstraint r
+        children = zipWith (\a b -> intersectOpen (dom, a, b)) (edgeChildren l) (edgeChildren r)
 
 -- Union
 
