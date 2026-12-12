@@ -363,6 +363,7 @@ dropRedundantEdges origEs = concatMap reduceCluster clusters
         -- The intersection equals the narrower edge exactly when its
         -- constraint and all its children stay unchanged. Stop at the
         -- first difference without interning the intersection edge.
+        -- See Note [Intersection and the Lean formalization].
         common = conjoinConstraints (edgeConstraint e) (edgeConstraint x)
         covers wide narrow =
             length (edgeChildren wide) == length (edgeChildren narrow)
@@ -393,6 +394,30 @@ intersect l r = intersectOpen (emptyIntersectionDom, l, r)
 {-# INLINEABLE intersect #-}
 
 -- Intersection internals
+
+{- Note [Intersection and the Lean formalization]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+The Lean proofs on the formalize branch describe the earlier worker.
+SymbolicHashJoin.hashJoin_exact specifies reverse input order within
+each right bucket. With one left row, we prepend each match to keep
+that order without building a table.
+
+The proofs of the exact cache and allocation steps do not cover three
+shortcuts in this implementation.
+
+SourceRecursiveIntersectionNative looks up the original request.
+We handle trivial cases and order the operands before lookup.
+Closed pairs share one entry across domains.
+
+The Mu branch of SourceRecursiveIntersectionKernel extends the domain.
+A closed finite node can intersect a closed Mu directly after one
+unfolding when the body is an ordinary node. Each child call then
+consumes one level of the finite operand.
+
+RedundantEdges.ruleOut compares the intersection edge with each input.
+For live edges of equal arity, we compare the constraint and children
+directly. This avoids interning the intersection edge.
+-}
 
 {- | Intersection domain
 
@@ -454,6 +479,7 @@ genericIntersectOpenCache = unsafePerformIO newFlatMemoCache
 
 Order the pair before the lookup. Closed nodes need no bindings, so all
 domains can share their result. A placeholder has no memo key.
+See Note [Intersection and the Lean formalization].
 -}
 intersectOpen ::
     forall symbol.
@@ -537,7 +563,9 @@ genericIntersectOpenEdgeCache :: FlatMemoCache
 genericIntersectOpenEdgeCache = unsafePerformIO newFlatMemoCache
 {-# NOINLINE genericIntersectOpenEdgeCache #-}
 
--- | Intersect two edges under the same recursive environment.
+{- | Intersect two edges under the same recursive environment.
+See Note [Intersection and the Lean formalization].
+-}
 intersectOpenEdge ::
     forall symbol.
     (Hashable symbol, Typeable symbol) =>
@@ -796,10 +824,15 @@ clusterByHash key ls =
 
 As for 'clusterByHash', the table is keyed by the key itself, so the combining
 function sees exactly the pairs whose keys are equal however the key hashes.
+See Note [Intersection and the Lean formalization].
 -}
 hashJoin :: (Hashable k) => (a -> k) -> (a -> a -> b) -> [a] -> [a] -> [b]
-hashJoin key j [x] l2 = [j x y | y <- l2, key x == key y]
 hashJoin key j l1 [y] = [j x y | x <- l1, key x == key y]
+hashJoin key j [x] l2 = foldl' step [] l2
+  where
+    step matches y
+        | key x == key y = j x y : matches
+        | otherwise = matches
 hashJoin key j l1 l2 =
     [j x y | x <- l1, y <- HashMap.findWithDefault [] (key x) right]
   where
