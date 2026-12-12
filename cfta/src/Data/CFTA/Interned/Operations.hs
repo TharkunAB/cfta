@@ -747,7 +747,8 @@ accepted term.
 -}
 {-# INLINEABLE union #-}
 union :: (Hashable symbol, Typeable symbol) => [Node symbol] -> Node symbol
-union (node@(InternedNode _) : rest) | all (== node) rest = node
+union (EmptyNode : rest) = union rest
+union (node@(InternedNode _) : rest) | all (\n -> n == EmptyNode || n == node) rest = node
 union nodes
     | all hasEdges nodes = Node (concatMap nodeEdges nodes)
     | otherwise = createUnion (Node (concatMap nodeEdges ready) : deferred)
