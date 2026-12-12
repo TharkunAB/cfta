@@ -56,6 +56,7 @@ module Data.CFTA.EGraph.Proof (
 ) where
 
 import Control.Monad (foldM)
+import Data.Either (rights)
 import qualified Data.HashMap.Strict as HashMap
 import Data.Hashable (Hashable (..))
 import qualified Data.IntMap.Strict as IntMap
@@ -493,7 +494,7 @@ namedRule label dir left right = do
 -- | Build bidirectional rules ('Forward' and 'Backward') for an equation when well-scoped.
 namedEquation :: r -> Pattern s f -> Pattern s f -> [NamedRule r s f]
 namedEquation label a b =
-    [r | Right r <- [namedRule label Forward a b, namedRule label Backward b a]]
+    rights [namedRule label Forward a b, namedRule label Backward b a]
 
 compileLeft :: Pattern s f -> (CPat s f, Map.Map String Int, Map.Map String Int)
 compileLeft p0 = let (c, (vs, ss)) = go [] p0 (Map.empty, Map.empty) in (c, vs, ss)
