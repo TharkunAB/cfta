@@ -49,6 +49,7 @@ module Data.CFTA.Interned.FlatMemo (
     FlatTable,
     newFlatTable,
     lookupOrInsert,
+    memoFlatWith,
     FlatMemoCache,
     newFlatMemoCache,
     memoFlatTypeableWith,
@@ -247,6 +248,13 @@ newtype FlatMemoCache = FlatMemoCache CacheFamily
 newFlatMemoCache :: IO FlatMemoCache
 newFlatMemoCache = FlatMemoCache <$> newCacheFamily
 
+{- | Memoize one application in a table. The three integers are the key, and
+the last argument is the result for that key.
+-}
+memoFlatWith :: FlatTable value -> Int -> Int -> Int -> value -> value
+{-# INLINE memoFlatWith #-}
+memoFlatWith table a b c value = unsafeDupablePerformIO (lookupOrInsert table a b c value)
+
 {- | Memoize one application in the table for the symbol type. The three
 integers are the key, and the last argument is the result for that key.
 -}
@@ -260,5 +268,5 @@ memoFlatTypeableWith ::
     value ->
     value
 {-# INLINE memoFlatTypeableWith #-}
-memoFlatTypeableWith (FlatMemoCache family) a b c value =
-    unsafeDupablePerformIO (lookupOrInsert (selectCache @symbol family newFlatTable) a b c value)
+memoFlatTypeableWith (FlatMemoCache family) =
+    memoFlatWith (selectCache @symbol family newFlatTable)

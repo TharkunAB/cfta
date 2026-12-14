@@ -16,6 +16,7 @@ module Data.CFTA.Equality.Constraint (
     unPathEClass,
     hasSubsumingMember,
     EqConstraints (EqConstraints, EqContradiction, EmptyConstraints),
+    eqConstraintsKey,
     unsafeGetEclasses,
     isContradicting,
     mkEqConstraints,
@@ -43,7 +44,7 @@ import qualified Data.Set as Set
 
 import Data.CFTA.Index (Arity (..))
 import Data.CFTA.Interned.Cache (Cache, freshCacheWith, intern, newIdSupply)
-import Data.CFTA.Interned.Memo (memo2)
+import Data.CFTA.Interned.FlatMemo (FlatTable, memoFlatWith, newFlatTable)
 import Data.CFTA.Path (ChildIndex (..), Path (..), isStrictSubpath)
 import System.IO.Unsafe (unsafePerformIO)
 
@@ -305,6 +306,13 @@ instance Show EqConstraints where
     showsPrec precedence (EqConstraints eclasses) = showParen (precedence > 10) $ showString "EqConstraints " . showsPrec 11 eclasses
     showsPrec _ EqContradiction = showString "EqContradiction"
 
+{- | The identity of a set of classes, or -1 for 'EqContradiction'. A memo
+key in a 'FlatTable' uses it.
+-}
+eqConstraintsKey :: EqConstraints -> Int
+eqConstraintsKey (InternedEqConstraints identity _ _) = identity
+eqConstraintsKey EqContradiction = -1
+
 instance Hashable EqConstraints where
     hashWithSalt salt (InternedEqConstraints identity _ _) =
         salt `hashWithSalt` (0 :: Int) `hashWithSalt` identity
@@ -456,11 +464,17 @@ combineEqConstraints EmptyConstraints EmptyConstraints = EmptyConstraints
 combineEqConstraints ec1 ec2 = combineEqConstraintsMemo ec1 ec2
 {-# NOINLINE combineEqConstraints #-}
 
+combineEqConstraintsTable :: FlatTable EqConstraints
+combineEqConstraintsTable = unsafePerformIO newFlatTable
+{-# NOINLINE combineEqConstraintsTable #-}
+
+-- | 'combineEqConstraints' of two sets of classes, memoized on their identities.
 combineEqConstraintsMemo :: EqConstraints -> EqConstraints -> EqConstraints
-combineEqConstraintsMemo = memo2 go
-  where
-    go ec1 ec2 = normalize $ map unPathEClass $ unsafeGetEclasses ec1 ++ unsafeGetEclasses ec2
-{-# NOINLINE combineEqConstraintsMemo #-}
+combineEqConstraintsMemo ec1 ec2 =
+    memoFlatWith combineEqConstraintsTable (eqConstraintsKey ec1) (eqConstraintsKey ec2) 0
+        $ normalize
+        $ map unPathEClass
+        $ unsafeGetEclasses ec1 ++ unsafeGetEclasses ec2
 
 {- | Descend every path in a constraint set through one child index.
 
@@ -472,9 +486,14 @@ eqConstraintsDescend EqContradiction _ = EqContradiction
 eqConstraintsDescend EmptyConstraints _ = EmptyConstraints
 eqConstraintsDescend constraints i = eqConstraintsDescendMemo constraints i
 
+eqConstraintsDescendTable :: FlatTable EqConstraints
+eqConstraintsDescendTable = unsafePerformIO newFlatTable
+{-# NOINLINE eqConstraintsDescendTable #-}
+
 -- | 'eqConstraintsDescend' of a set of classes, memoized on its identity.
 eqConstraintsDescendMemo :: EqConstraints -> ChildIndex -> EqConstraints
-eqConstraintsDescendMemo = memo2 descend
+eqConstraintsDescendMemo constraints descent@(ChildIndex index) =
+    memoFlatWith eqConstraintsDescendTable (eqConstraintsKey constraints) index 0 (descend constraints descent)
   where
     descend EqContradiction _ = EqContradiction
     descend (EqConstraints sourceEclasses) i = case mapMaybe (`pathEClassDescendNontrivial` i) sourceEclasses of
@@ -486,7 +505,6 @@ eqConstraintsDescendMemo = memo2 descend
          in if pathTrieHasAtLeastTwoPaths pt'
                 then Just (mkPathEClassFromPathTrie pt')
                 else Nothing
-{-# NOINLINE eqConstraintsDescendMemo #-}
 
 -- | Equality classes sorted for constraint propagation, if not contradictory.
 subsumptionOrderedEclasses :: EqConstraints -> Maybe [PathEClass]

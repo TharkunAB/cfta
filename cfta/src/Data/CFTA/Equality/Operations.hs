@@ -26,12 +26,8 @@ import Data.CFTA.Enumeration (provablyEmpty, reachesConstrainedMu, unconstrained
 import Data.CFTA.Equality.Constraint
 import Data.CFTA.Internal.Tree (adjustAt)
 import Data.CFTA.Interned
-import Data.CFTA.Interned.Memo (
-    TypeableMemoCache,
-    memo,
-    memo2TypeableWith,
-    newTypeableMemoCache,
- )
+import Data.CFTA.Interned.FlatMemo (FlatMemoCache, memoFlatTypeableWith, newFlatMemoCache)
+import Data.CFTA.Interned.Memo (memo)
 import Data.CFTA.Interned.Operations (mergeAlternatives)
 import Data.CFTA.Path (ChildIndex (..), Path (..), Pathable (..))
 import Data.CFTA.Symbol (Symbol)
@@ -69,8 +65,11 @@ reducePartially ::
     (Hashable symbol, Typeable symbol) => Node symbol -> Node symbol
 reducePartially = reducePartially' EmptyConstraints
 
-genericReducePartiallyCache :: TypeableMemoCache
-genericReducePartiallyCache = unsafePerformIO newTypeableMemoCache
+{- | Tables for 'reducePartially''. The key is the identity of the ordinary
+node and the key of the inherited constraints.
+-}
+genericReducePartiallyCache :: FlatMemoCache
+genericReducePartiallyCache = unsafePerformIO newFlatMemoCache
 {-# NOINLINE genericReducePartiallyCache #-}
 
 reducePartially' ::
@@ -82,8 +81,10 @@ reducePartially' _ n@(InternedMu _) = n
 reducePartially' _ n@(InternedUnion _) = n
 reducePartially' _ (Rec _) = error "reducePartially: unexpected Rec"
 reducePartially' constraints node =
-    memo2TypeableWith @symbol genericReducePartiallyCache go constraints node
+    memoFlatTypeableWith @symbol genericReducePartiallyCache ident (eqConstraintsKey constraints) 0 (go constraints node)
   where
+    NodeId ident = nodeIdentity node
+
     go :: EqConstraints -> Node symbol -> Node symbol
     go inheritedEcs n = modifyNode n $ \es ->
         map
@@ -149,8 +150,11 @@ reducePartially' constraints node =
 {-# INLINEABLE reducePartially' #-}
 {-# SPECIALIZE reducePartially' :: EqConstraints -> Node Symbol -> Node Symbol #-}
 
-genericReduceEdgeIntersectionCache :: TypeableMemoCache
-genericReduceEdgeIntersectionCache = unsafePerformIO newTypeableMemoCache
+{- | Tables for 'reduceEdgeIntersection'. The key is the identity of the edge
+and the key of the inherited constraints.
+-}
+genericReduceEdgeIntersectionCache :: FlatMemoCache
+genericReduceEdgeIntersectionCache = unsafePerformIO newFlatMemoCache
 {-# NOINLINE genericReduceEdgeIntersectionCache #-}
 
 {- | Narrow an edge's children by its own equality constraints. The edge becomes
@@ -169,8 +173,15 @@ reduceEdgeIntersection constraints e
     , EmptyConstraints <- equalities (edgeConstraint e) =
         e
 reduceEdgeIntersection constraints edge =
-    memo2TypeableWith @symbol genericReduceEdgeIntersectionCache go constraints edge
+    memoFlatTypeableWith @symbol
+        genericReduceEdgeIntersectionCache
+        ident
+        (eqConstraintsKey constraints)
+        0
+        (go constraints edge)
   where
+    EdgeId ident = edgeIdentity edge
+
     go :: EqConstraints -> Edge symbol -> Edge symbol
     go ecs e = setChildren e (reduceEqConstraints (equalities (edgeConstraint e)) ecs (edgeChildren e))
 {-# INLINEABLE reduceEdgeIntersection #-}
