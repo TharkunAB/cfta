@@ -750,8 +750,8 @@ union :: (Hashable symbol, Typeable symbol) => [Node symbol] -> Node symbol
 union (EmptyNode : rest) = union rest
 union (node@(InternedNode _) : rest) | all (\n -> n == EmptyNode || n == node) rest = node
 union nodes
-    | all hasEdges nodes = Node (concatMap nodeEdges nodes)
-    | otherwise = createUnion (Node (concatMap nodeEdges ready) : deferred)
+    | all hasEdges nodes = mkNodeMerged (map nodeEdges nodes)
+    | otherwise = createUnion (mkNodeMerged (map nodeEdges ready) : deferred)
   where
     (ready, deferred) = partition hasEdges nodes
     hasEdges (InternedNode _) = True
