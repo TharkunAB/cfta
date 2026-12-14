@@ -78,13 +78,13 @@ reducePartially' ::
     (Hashable symbol, Typeable symbol) =>
     EqConstraints -> Node symbol -> Node symbol
 reducePartially' _ EmptyNode = EmptyNode
+reducePartially' _ n@(InternedMu _) = n
 reducePartially' _ n@(InternedUnion _) = n
 reducePartially' _ (Rec _) = error "reducePartially: unexpected Rec"
 reducePartially' constraints node =
     memo2TypeableWith @symbol genericReducePartiallyCache go constraints node
   where
     go :: EqConstraints -> Node symbol -> Node symbol
-    go _ (Mu n) = Mu n
     go inheritedEcs n = modifyNode n $ \es ->
         map
             (reduceChildren inheritedEcs . reduceEdgeIntersection inheritedEcs)
@@ -120,8 +120,8 @@ reducePartially' constraints node =
     -- Now, we can see that these two constraints contain a contradiction that requires `0=0.0=0.1`, so we can drop the edge.
     --
     -- The inherited constraints do not stop every recursive cycle. The pass
-    -- must also not unfold a recursive node that has constraints. 'go'
-    -- returns a recursive node unchanged. 'reduceEqConstraints' does not
+    -- must also not unfold a recursive node that has constraints.
+    -- 'reducePartially'' returns a recursive node unchanged. 'reduceEqConstraints' does not
     -- reduce a class whose paths meet such a node, or end above one. Without
     -- the last rule, an intersection at the end of a path can unfold the
     -- node, and a narrowed child can then contain its own ancestor. The memo
@@ -155,12 +155,19 @@ genericReduceEdgeIntersectionCache = unsafePerformIO newTypeableMemoCache
 
 {- | Narrow an edge's children by its own equality constraints. The edge becomes
 empty when its constraints contradict the inherited constraints.
+
+An edge without equalities stays unchanged under constraints that are not a
+contradiction. For an edge of a node, the full reduction gives the same edge,
+because a node holds no edge with an empty child.
 -}
 reduceEdgeIntersection ::
     forall symbol.
     (Hashable symbol, Typeable symbol) =>
     EqConstraints -> Edge symbol -> Edge symbol
-reduceEdgeIntersection EmptyConstraints e | EmptyConstraints <- equalities (edgeConstraint e) = e
+reduceEdgeIntersection constraints e
+    | constraints /= EqContradiction
+    , EmptyConstraints <- equalities (edgeConstraint e) =
+        e
 reduceEdgeIntersection constraints edge =
     memo2TypeableWith @symbol genericReduceEdgeIntersectionCache go constraints edge
   where
