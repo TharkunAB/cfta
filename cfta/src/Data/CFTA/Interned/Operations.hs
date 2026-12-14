@@ -419,7 +419,10 @@ Closed pairs share one entry across domains.
 The Mu branch of SourceRecursiveIntersectionKernel extends the domain.
 A closed finite node can intersect a closed Mu directly after one
 unfolding when the body is an ordinary node. Each child call then
-consumes one level of the finite operand.
+consumes one level of the finite operand. A closed node with nested
+binders can do the same against a one-step cycle: a body whose
+children are references or closed nodes without binders. The calls
+then stop at the binders of the node.
 
 During node intersection, mkNode removes all edges with an empty child.
 Stop at the first empty child and cache Nothing. This can skip later
@@ -514,13 +517,16 @@ intersectOpen (dom, l, r)
         case (l, r) of
             -- If we have seen this exact problem before, refer to enclosing Mu.
             _ | Set.member (IntersectId i j) (idRecInt dom) -> Rec (RecIntersect (IntersectId i j))
-            -- The finite side loses one level on every step. An ordinary
-            -- body ensures that unfolding the binder exposes that step.
+            -- Unfold the binder when each step consumes one level of the
+            -- ordinary node: the node has no nested binder, or the body of
+            -- the binder is a one-step cycle. In the second case the steps
+            -- stop at the binders of the node, where the domain extends. An
+            -- ordinary body ensures that unfolding the binder exposes a step.
             (InternedNode _, InternedMu mu)
-                | numNestedMu l == 0
-                , Set.null (freeVars l)
+                | Set.null (freeVars l)
                 , Set.null (freeVars r)
-                , InternedNode _ <- internedMuBody mu ->
+                , InternedNode body <- internedMuBody mu
+                , numNestedMu l == 0 || oneStep body ->
                     l `intersect` unfoldOuterRec r
             -- When encountering a 'Mu', extend the domain appropriately.
             (InternedMu l', InternedMu r') -> maybeMu $ intersectOpen (extendEnv [(i, l), (j, r)], internedMuBody l', internedMuBody r')
@@ -560,6 +566,11 @@ intersectOpen (dom, l, r)
         findFreeVar :: RecNodeId -> Node symbol
         findFreeVar (RecInt (NodeId intId)) | Just n <- IntMap.lookup intId (idFree dom) = n
         findFreeVar recId = error $ "findFreeVar: unexpected " <> show recId
+
+        -- Each child of the body is a reference, or a closed node without binders.
+        oneStep body = all (all simpleChild . edgeChildren) (internedNodeEdges body)
+        simpleChild (Rec _) = True
+        simpleChild child = numNestedMu child == 0 && Set.null (freeVars child)
 
         -- We only insert a 'Mu' node when necessary.
         maybeMu :: Node symbol -> Node symbol
