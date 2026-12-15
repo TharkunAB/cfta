@@ -11,6 +11,7 @@ module Data.CFTA.Interned.Type (
     mkEdge,
     checkedEdge,
     mkNode,
+    mkNodeMerged,
     emptyEdge,
     edgeChildren,
     edgeConstraint,
@@ -604,6 +605,35 @@ mkNode es = case removeEmptyEdges es of
     [] -> EmptyNode
     [e] -> internNode $ UninternedNode [e]
     es' -> internNode $ UninternedNode $ Set.toList $ Set.fromList es'
+
+{- | The node of 'mkNode' on the alternatives of several nodes. When each list
+is in ascending order without repeats and holds no edge with an empty child,
+as the alternatives of a node are, pairwise merges give the list of 'mkNode'
+without a set. Otherwise the merged list goes to 'mkNode'.
+-}
+{-# INLINEABLE mkNodeMerged #-}
+mkNodeMerged :: (Typeable symbol) => [[Edge symbol]] -> Node symbol
+mkNodeMerged lists
+    | and (zipWith (<) merged (drop 1 merged)) && not (any isEmptyEdge merged) = case merged of
+        [] -> EmptyNode
+        es -> internNode $ UninternedNode es
+    | otherwise = mkNode merged
+  where
+    merged = mergeAll lists
+
+    mergeAll [] = []
+    mergeAll [es] = es
+    mergeAll ess = mergeAll (mergePairs ess)
+
+    mergePairs (xs : ys : rest) = merge xs ys : mergePairs rest
+    mergePairs ess = ess
+
+    merge xs@(x : xs') ys@(y : ys') = case compare x y of
+        LT -> x : merge xs' ys
+        EQ -> x : merge xs' ys'
+        GT -> y : merge xs ys'
+    merge xs [] = xs
+    merge [] ys = ys
 
 {- | Retain every operand of an open union until its references are bound.
 

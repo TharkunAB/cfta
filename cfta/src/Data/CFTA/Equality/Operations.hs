@@ -26,12 +26,8 @@ import Data.CFTA.Enumeration (provablyEmpty, reachesConstrainedMu, unconstrained
 import Data.CFTA.Equality.Constraint
 import Data.CFTA.Internal.Tree (adjustAt)
 import Data.CFTA.Interned
-import Data.CFTA.Interned.Memo (
-    TypeableMemoCache,
-    memo,
-    memo2TypeableWith,
-    newTypeableMemoCache,
- )
+import Data.CFTA.Interned.FlatMemo (FlatMemoCache, memoFlatTypeableWith, newFlatMemoCache)
+import Data.CFTA.Interned.Memo (memo)
 import Data.CFTA.Interned.Operations (mergeAlternatives)
 import Data.CFTA.Path (ChildIndex (..), Path (..), Pathable (..))
 import Data.CFTA.Symbol (Symbol)
@@ -69,8 +65,11 @@ reducePartially ::
     (Hashable symbol, Typeable symbol) => Node symbol -> Node symbol
 reducePartially = reducePartially' EmptyConstraints
 
-genericReducePartiallyCache :: TypeableMemoCache
-genericReducePartiallyCache = unsafePerformIO newTypeableMemoCache
+{- | Tables for 'reducePartially''. The key is the identity of the ordinary
+node and the key of the inherited constraints.
+-}
+genericReducePartiallyCache :: FlatMemoCache
+genericReducePartiallyCache = unsafePerformIO newFlatMemoCache
 {-# NOINLINE genericReducePartiallyCache #-}
 
 reducePartially' ::
@@ -78,13 +77,15 @@ reducePartially' ::
     (Hashable symbol, Typeable symbol) =>
     EqConstraints -> Node symbol -> Node symbol
 reducePartially' _ EmptyNode = EmptyNode
+reducePartially' _ n@(InternedMu _) = n
 reducePartially' _ n@(InternedUnion _) = n
 reducePartially' _ (Rec _) = error "reducePartially: unexpected Rec"
 reducePartially' constraints node =
-    memo2TypeableWith @symbol genericReducePartiallyCache go constraints node
+    memoFlatTypeableWith @symbol genericReducePartiallyCache ident (eqConstraintsKey constraints) 0 (go constraints node)
   where
+    NodeId ident = nodeIdentity node
+
     go :: EqConstraints -> Node symbol -> Node symbol
-    go _ (Mu n) = Mu n
     go inheritedEcs n = modifyNode n $ \es ->
         map
             (reduceChildren inheritedEcs . reduceEdgeIntersection inheritedEcs)
@@ -120,8 +121,8 @@ reducePartially' constraints node =
     -- Now, we can see that these two constraints contain a contradiction that requires `0=0.0=0.1`, so we can drop the edge.
     --
     -- The inherited constraints do not stop every recursive cycle. The pass
-    -- must also not unfold a recursive node that has constraints. 'go'
-    -- returns a recursive node unchanged. 'reduceEqConstraints' does not
+    -- must also not unfold a recursive node that has constraints.
+    -- 'reducePartially'' returns a recursive node unchanged. 'reduceEqConstraints' does not
     -- reduce a class whose paths meet such a node, or end above one. Without
     -- the last rule, an intersection at the end of a path can unfold the
     -- node, and a narrowed child can then contain its own ancestor. The memo
@@ -149,21 +150,38 @@ reducePartially' constraints node =
 {-# INLINEABLE reducePartially' #-}
 {-# SPECIALIZE reducePartially' :: EqConstraints -> Node Symbol -> Node Symbol #-}
 
-genericReduceEdgeIntersectionCache :: TypeableMemoCache
-genericReduceEdgeIntersectionCache = unsafePerformIO newTypeableMemoCache
+{- | Tables for 'reduceEdgeIntersection'. The key is the identity of the edge
+and the key of the inherited constraints.
+-}
+genericReduceEdgeIntersectionCache :: FlatMemoCache
+genericReduceEdgeIntersectionCache = unsafePerformIO newFlatMemoCache
 {-# NOINLINE genericReduceEdgeIntersectionCache #-}
 
 {- | Narrow an edge's children by its own equality constraints. The edge becomes
 empty when its constraints contradict the inherited constraints.
+
+An edge without equalities stays unchanged under constraints that are not a
+contradiction. For an edge of a node, the full reduction gives the same edge,
+because a node holds no edge with an empty child.
 -}
 reduceEdgeIntersection ::
     forall symbol.
     (Hashable symbol, Typeable symbol) =>
     EqConstraints -> Edge symbol -> Edge symbol
-reduceEdgeIntersection EmptyConstraints e | EmptyConstraints <- equalities (edgeConstraint e) = e
+reduceEdgeIntersection constraints e
+    | constraints /= EqContradiction
+    , EmptyConstraints <- equalities (edgeConstraint e) =
+        e
 reduceEdgeIntersection constraints edge =
-    memo2TypeableWith @symbol genericReduceEdgeIntersectionCache go constraints edge
+    memoFlatTypeableWith @symbol
+        genericReduceEdgeIntersectionCache
+        ident
+        (eqConstraintsKey constraints)
+        0
+        (go constraints edge)
   where
+    EdgeId ident = edgeIdentity edge
+
     go :: EqConstraints -> Edge symbol -> Edge symbol
     go ecs e = setChildren e (reduceEqConstraints (equalities (edgeConstraint e)) ecs (edgeChildren e))
 {-# INLINEABLE reduceEdgeIntersection #-}
